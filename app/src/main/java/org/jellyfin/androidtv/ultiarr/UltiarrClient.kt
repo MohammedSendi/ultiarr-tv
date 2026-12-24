@@ -1,0 +1,259 @@
+package org.jellyfin.androidtv.ultiarr
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.net.URLEncoder
+
+/** One title on a Discover list, as the ultiarr server sends it. */
+@Serializable
+data class DiscoverItem(
+	val id: String = "",
+	val imdb: String = "",
+	val kind: String = "movie",
+	val title: String = "",
+	val year: Int? = null,
+	val runtime: Int? = null,
+	val format: String? = null,
+	val episodes: Int? = null,
+	val original: String? = null,
+	val poster: String? = null,
+	val rating: Double? = null,
+	val votes: Double? = null,
+	val genres: List<String> = emptyList(),
+	val inLibrary: Int? = null,
+	val because: String? = null,
+	val why: String? = null,
+	val overview: String? = null,
+)
+
+@Serializable
+data class DiscoverReply(
+	val genres: List<String> = emptyList(),
+	val items: List<DiscoverItem> = emptyList(),
+	val total: Double? = null,
+	val hasMore: Boolean = false,
+)
+
+@Serializable
+data class Recommendations(
+	val state: String = "unavailable",
+	val items: List<DiscoverItem> = emptyList(),
+	val note: String? = null,
+)
+
+@Serializable
+data class Picked(
+	val ref: String = "",
+	val kind: String = "movie",
+	val title: String = "",
+	val year: Int? = null,
+	val overview: String? = null,
+	val inLibrary: Int? = null,
+)
+
+@Serializable
+data class RequestResult(
+	val title: String = "",
+	val ok: Boolean = false,
+	val mediaId: Int? = null,
+	val message: String = "",
+)
+
+/** The newest app build the server holds. */
+@Serializable
+data class TvVersion(
+	val available: Boolean = false,
+	val version: String? = null,
+	val code: Int? = null,
+	val size: Long? = null,
+	val download: String? = null,
+)
+
+@Serializable
+private data class RequestReply(val results: List<RequestResult> = emptyList())
+
+class UltiarrException(message: String) : Exception(message)
+
+/** Talks to the ultiarr server. Everything the Discover screen shows comes through here. */
+class UltiarrClient(val baseUrl: String) {
+	private val json = Json {
+		ignoreUnknownKeys = true
+		coerceInputValues = true
+		isLenient = true
+	}
+
+	suspend fun healthy(): Boolean = try {
+		call("GET", "/api/health", timeoutMs = 4000).contains("\"ok\"")
+	} catch (_: Exception) {
+		false
+	}
+
+	suspend fun discover(params: Map<String, String>): DiscoverReply {
+		val query = params.filterValues { it.isNotBlank() }.entries.joinToString("&") { (k, v) ->
+			"$k=${URLEncoder.encode(v, "UTF-8")}"
+		}
+		return json.decodeFromString(call("GET", "/api/discover?$query", timeoutMs = 60000))
+	}
+
+	suspend fun recommendations(): Recommendations =
+		json.decodeFromString(call("GET", "/api/discover/recommendations"))
+
+	suspend fun refreshRecommendations() {
+		call("POST", "/api/discover/recommendations", body = "{}")
+	}
+
+	/** Turns a list entry into something the server can add. */
+	suspend fun pick(item: DiscoverItem): Picked {
+		val body = buildJsonObject {
+			put("kind", item.kind)
+			if (item.imdb.isNotBlank()) put("imdb", item.imdb)
+			put("title", item.title)
+			item.original?.let { put("original", it) }
+			item.format?.let { put("format", it) }
+		}
+		return json.decodeFromString(call("POST", "/api/discover/pick", body = body.toString(), timeoutMs = 60000))
+	}
+
+	/** Adds a title. The server finds a copy and downloads it without asking again, as nobody can pick one on a TV. */
+	suspend fun request(picked: Picked): RequestResult {
+		val body = buildJsonObject {
+			put("items", buildJsonArray {
+				add(buildJsonObject {
+					put("ref", picked.ref)
+					put("track", JsonPrimitive(picked.kind != "movie"))
+					put("auto", JsonPrimitive(true))
+				})
+			})
+		}
+		val reply = json.decodeFromString<RequestReply>(call("POST", "/api/request", body = body.toString(), timeoutMs = 60000))
+		return reply.results.firstOrNull() ?: throw UltiarrException("The server did not answer the request.")
+	}
+
+	suspend fun tvVersion(): TvVersion = json.decodeFromString(call("GET", "/api/tv/version", timeoutMs = 8000))
+
+	/** Downloads a file from the server, reporting how far it is (0 to 1). */
+	suspend fun download(path: String, target: java.io.File, onProgress: (Float) -> Unit) = withContext(Dispatchers.IO) {
+		val connection = URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
+		try {
+			connection.connectTimeout = 8000
+			connection.readTimeout = 30000
+			if (connection.responseCode >= 400) throw UltiarrException("The update could not be downloaded (${connection.responseCode}).")
+			val total = connection.contentLengthLong
+			target.parentFile?.mkdirs()
+			connection.inputStream.use { input ->
+				target.outputStream().use { output ->
+					val buffer = ByteArray(64 * 1024)
+					var done = 0L
+					while (true) {
+						val read = input.read(buffer)
+						if (read < 0) break
+						output.write(buffer, 0, read)
+						done += read
+						if (total > 0) onProgress(done.toFloat() / total)
+					}
+				}
+			}
+		} catch (e: UltiarrException) {
+			throw e
+		} catch (e: Exception) {
+			throw UltiarrException("The update could not be downloaded.")
+		} finally {
+			connection.disconnect()
+		}
+	}
+
+	private suspend fun call(method: String, path: String, body: String? = null, timeoutMs: Int = 20000): String =
+		withContext(Dispatchers.IO) {
+			val connection = try {
+				URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
+			} catch (e: Exception) {
+				throw UltiarrException("The ultiarr address is not valid.")
+			}
+			try {
+				connection.requestMethod = method
+				connection.connectTimeout = minOf(timeoutMs, 8000)
+				connection.readTimeout = timeoutMs
+				connection.setRequestProperty("accept", "application/json")
+				if (body != null) {
+					connection.doOutput = true
+					connection.setRequestProperty("content-type", "application/json")
+					connection.outputStream.use { it.write(body.toByteArray()) }
+				}
+				val code = connection.responseCode
+				val stream = if (code >= 400) connection.errorStream else connection.inputStream
+				val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+				if (code >= 400) {
+					val message = runCatching {
+						(json.parseToJsonElement(text) as JsonObject)["error"]?.jsonPrimitive?.content
+					}.getOrNull()
+					throw UltiarrException(message ?: "The ultiarr server answered with an error ($code).")
+				}
+				text
+			} catch (e: UltiarrException) {
+				throw e
+			} catch (e: Exception) {
+				throw UltiarrException("The ultiarr server could not be reached.")
+			} finally {
+				connection.disconnect()
+			}
+		}
+
+	companion object {
+		private const val PREFS = "ultiarr"
+		private const val KEY_URL = "url"
+		const val DEFAULT_PORT = 8787
+
+		fun savedUrl(context: Context): String? =
+			context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_URL, null)
+
+		fun saveUrl(context: Context, url: String) {
+			context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_URL, url).apply()
+		}
+
+		/** The server this TV uses: the saved address, or the machine Jellyfin runs on. Null when none answers. */
+		suspend fun find(context: Context, jellyfinUrl: String?): UltiarrClient? {
+			for (url in listOfNotNull(savedUrl(context), guessFromJellyfin(jellyfinUrl)).distinct()) {
+				val candidate = UltiarrClient(url)
+				if (candidate.healthy()) {
+					saveUrl(context, url)
+					return candidate
+				}
+			}
+			return null
+		}
+
+		/** "192.168.1.5", "192.168.1.5:8787" and full addresses are all accepted. */
+		fun normalize(input: String): String? {
+			val text = input.trim().trimEnd('/')
+			if (text.isEmpty()) return null
+			val hasScheme = input.contains("://")
+			val withScheme = if (hasScheme) text else "http://$text"
+			return runCatching {
+				val uri = URI(withScheme)
+				val host = uri.host ?: return null
+				val port = if (uri.port > 0) uri.port else if (hasScheme) -1 else DEFAULT_PORT
+				val shownHost = if (host.contains(":")) "[$host]" else host
+				"${uri.scheme}://$shownHost${if (port > 0) ":$port" else ""}${uri.path.orEmpty()}"
+			}.getOrNull()
+		}
+
+		/** ultiarr usually runs on the same machine as Jellyfin, so that address is tried first. */
+		fun guessFromJellyfin(jellyfinUrl: String?): String? = runCatching {
+			val host = URI(jellyfinUrl ?: return null).host ?: return null
+			"http://${if (host.contains(":")) "[$host]" else host}:$DEFAULT_PORT"
+		}.getOrNull()
+	}
+}

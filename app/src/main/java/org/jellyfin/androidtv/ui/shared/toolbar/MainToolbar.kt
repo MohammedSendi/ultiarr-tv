@@ -49,6 +49,7 @@ enum class MainToolbarActiveButton {
 	User,
 	Home,
 	Search,
+	Discover,
 
 	None,
 }
@@ -150,6 +151,15 @@ private fun MainToolbar(
 						},
 						colors = if (activeButton == MainToolbarActiveButton.Search) activeButtonColors else ButtonDefaults.colors(),
 						content = { Text(stringResource(R.string.lbl_search)) }
+					)
+					Button(
+						onClick = {
+							if (activeButton != MainToolbarActiveButton.Discover) {
+								navigationRepository.navigate(Destinations.discover)
+							}
+						},
+						colors = if (activeButton == MainToolbarActiveButton.Discover) activeButtonColors else ButtonDefaults.colors(),
+						content = { Text("Discover") }
 					)
 				}
 			}
