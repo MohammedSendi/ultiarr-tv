@@ -440,9 +440,10 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
                                 getString(R.string.lbl_seasons),
                                 String.format("%d", Utils.getSafeValue(item.getChildCount(), 0)));
                     } else {
-                        firstRow = new InfoItem(
+                        // ultiarr: nothing is shown when the director is not known, instead of "Directed by [Unknown]"
+                        firstRow = director == null ? new InfoItem() : new InfoItem(
                                 getString(R.string.lbl_directed_by),
-                                director != null ? director.getName() : getString(R.string.lbl_bracket_unknown));
+                                director.getName());
                     }
                     mDetailsOverviewRow.setInfoItem1(firstRow);
 
@@ -635,6 +636,10 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
                     if (!guests.isEmpty()) {
                         ItemRowAdapter castAdapter = new ItemRowAdapter(guests, requireContext(), new CardPresenter(true, 130), adapter);
                         addItemRow(adapter, castAdapter, 0, getString(R.string.lbl_guest_stars));
+                    } else {
+                        // ultiarr: an episode without guest stars still shows who is in it
+                        ItemRowAdapter castAdapter = new ItemRowAdapter(mBaseItem.getPeople(), requireContext(), new CardPresenter(true, 130), adapter);
+                        addItemRow(adapter, castAdapter, 0, getString(R.string.lbl_cast_crew));
                     }
                 }
 

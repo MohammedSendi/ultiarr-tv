@@ -39,6 +39,7 @@ import kotlin.time.Duration.Companion.milliseconds
 @Composable
 fun SkipOverlayComposable(
 	visible: Boolean,
+	label: Int = R.string.segment_action_skip,
 ) {
 	Box(
 		contentAlignment = Alignment.BottomEnd,
@@ -60,7 +61,7 @@ fun SkipOverlayComposable(
 				)
 
 				Text(
-					text = stringResource(R.string.segment_action_skip),
+					text = stringResource(label),
 					color = colorResource(R.color.button_default_normal_text),
 					fontSize = 18.sp,
 				)
@@ -77,6 +78,14 @@ class SkipOverlayView @JvmOverloads constructor(
 	private val _currentPosition = MutableStateFlow(Duration.ZERO)
 	private val _targetPosition = MutableStateFlow<Duration?>(null)
 	private val _skipUiEnabled = MutableStateFlow(true)
+
+	/** ultiarr: what is being skipped, so the prompt can say "Skip intro" and not only "Skip". */
+	private val _segmentType = MutableStateFlow<org.jellyfin.sdk.model.api.MediaSegmentType?>(null)
+	var segmentType: org.jellyfin.sdk.model.api.MediaSegmentType?
+		get() = _segmentType.value
+		set(value) {
+			_segmentType.value = value
+		}
 
 	var currentPosition: Duration
 		get() = _currentPosition.value
@@ -133,6 +142,17 @@ class SkipOverlayView @JvmOverloads constructor(
 			_targetPosition.value = null
 		}
 
-		SkipOverlayComposable(visible)
+		val segmentType by _segmentType.collectAsState()
+		SkipOverlayComposable(
+			visible,
+			when (segmentType) {
+				org.jellyfin.sdk.model.api.MediaSegmentType.INTRO -> R.string.ultiarr_skip_intro
+				org.jellyfin.sdk.model.api.MediaSegmentType.OUTRO -> R.string.ultiarr_skip_outro
+				org.jellyfin.sdk.model.api.MediaSegmentType.RECAP -> R.string.ultiarr_skip_recap
+				org.jellyfin.sdk.model.api.MediaSegmentType.PREVIEW -> R.string.ultiarr_skip_preview
+				org.jellyfin.sdk.model.api.MediaSegmentType.COMMERCIAL -> R.string.ultiarr_skip_commercial
+				else -> R.string.segment_action_skip
+			},
+		)
 	}
 }

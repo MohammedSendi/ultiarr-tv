@@ -194,6 +194,7 @@ fun CustomPlaybackOverlayFragment.recordProgram(program: BaseItemDto, isSeries: 
 	}
 }
 
-fun CustomPlaybackOverlayFragment.askToSkip(position: Duration) {
+fun CustomPlaybackOverlayFragment.askToSkip(position: Duration, type: org.jellyfin.sdk.model.api.MediaSegmentType? = null) {
+	binding.skipOverlay.segmentType = type
 	binding.skipOverlay.targetPosition = position
 }

@@ -108,6 +108,8 @@ class BackgroundService(
 		// Cancel current loading job
 		loadBackgroundsJob?.cancel()
 		loadBackgroundsJob = scope.launch(Dispatchers.IO) {
+			// ultiarr: wait a moment, so moving quickly along a row does not download a picture for every card passed
+			kotlinx.coroutines.delay(250)
 			_backgrounds = backdropUrls.mapNotNull { url ->
 				imageLoader.execute(
 					request = ImageRequest.Builder(context).data(url).build()

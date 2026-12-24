@@ -272,6 +272,7 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 			rowViewHolder: RowPresenter.ViewHolder?,
 			row: Row?,
 		) {
+			org.jellyfin.androidtv.ultiarr.HomeFocus.item.value = (item as? BaseRowItem)?.baseItem
 			if (item !is BaseRowItem) {
 				currentItem = null
 				//fill in default background

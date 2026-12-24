@@ -42,7 +42,8 @@ class AlphaPickerView @JvmOverloads constructor(
 	}
 
 	fun focus(letter: Char) {
-		children
+		// ultiarr: the letters sit inside the inner row, not directly in this view
+		(getChildAt(0) as? android.view.ViewGroup)?.children.orEmpty()
 			.filterIsInstance<Button>()
 			.firstOrNull { it.text == letter.toString() }
 			?.requestFocus()

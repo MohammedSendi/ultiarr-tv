@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Texts added by the ultiarr fork. Kept apart from strings.xml so official updates merge cleanly. -->
+<resources>
+    <string name="ultiarr_skip_back_length">Skip back length</string>
+    <string name="ultiarr_skip_intro">Skip intro</string>
+    <string name="ultiarr_skip_outro">Skip credits</string>
+    <string name="ultiarr_skip_recap">Skip recap</string>
+    <string name="ultiarr_skip_preview">Skip preview</string>
+    <string name="ultiarr_skip_commercial">Skip ad</string>
+</resources>

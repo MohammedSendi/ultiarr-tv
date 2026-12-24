@@ -353,7 +353,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
             text += " " + getString(R.string.lbl_starting_with) + " " + mAdapter.getStartLetter();
         }
 
-        text += " " + getString(R.string.lbl_from) + " '" + folderName + "' " + getString(R.string.lbl_sorted_by) + " " + getSortOption(mAdapter.getSortBy()).name;
+        text += " " + getString(R.string.lbl_from) + " '" + folderName + "' " + getString(R.string.lbl_sorted_by) + " " + getSortOption(mAdapter.getSortBy()).name + (SortOrder.DESCENDING.equals(mAdapter.getSortOrder()) ? " ↓" : " ↑");
 
         binding.statusText.setText(text);
     }
@@ -735,7 +735,9 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
             buildAdapter();
         }
 
-        mAdapter.setSortBy(getSortOption(libraryPreferences.get(LibraryPreferences.Companion.getSortBy())));
+        // ultiarr: the direction the person last chose is kept, not only what to sort by
+        SortOption stored = getSortOption(libraryPreferences.get(LibraryPreferences.Companion.getSortBy()));
+        mAdapter.setSortBy(new SortOption(stored.name, stored.value, libraryPreferences.get(LibraryPreferences.Companion.getSortOrder())));
         mAdapter.Retrieve();
     }
 
@@ -750,7 +752,7 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
             libraryPreferences.set(LibraryPreferences.Companion.getFilterFavoritesOnly(), mAdapter.getFilters().isFavoriteOnly());
             libraryPreferences.set(LibraryPreferences.Companion.getFilterUnwatchedOnly(), mAdapter.getFilters().isUnwatchedOnly());
             libraryPreferences.set(LibraryPreferences.Companion.getSortBy(), mAdapter.getSortBy());
-            libraryPreferences.set(LibraryPreferences.Companion.getSortOrder(), getSortOption(mAdapter.getSortBy()).order);
+            libraryPreferences.set(LibraryPreferences.Companion.getSortOrder(), mAdapter.getSortOrder());
             return libraryPreferences.commit(continuation);
         });
     }
@@ -769,14 +771,22 @@ public class BrowseGridFragment extends Fragment implements View.OnKeyListener {
                 //Create sort menu
                 PopupMenu sortMenu = new PopupMenu(getActivity(), binding.toolBar, Gravity.END);
                 for (Map.Entry<Integer, SortOption> entry : sortOptions.entrySet()) {
-                    MenuItem item = sortMenu.getMenu().add(0, entry.getKey(), entry.getKey(), entry.getValue().name);
-                    item.setChecked(entry.getValue().value.equals(libraryPreferences.get(LibraryPreferences.Companion.getSortBy())));
+                    // ultiarr: the active choice shows its direction; choosing it again turns it around
+                    boolean active = entry.getValue().value.equals(mAdapter.getSortBy());
+                    String arrow = !active ? "" : (SortOrder.DESCENDING.equals(mAdapter.getSortOrder()) ? "  ↓" : "  ↑");
+                    MenuItem item = sortMenu.getMenu().add(0, entry.getKey(), entry.getKey(), entry.getValue().name + arrow);
+                    item.setChecked(active);
                 }
                 sortMenu.getMenu().setGroupCheckable(0, true, true);
                 sortMenu.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
                     @Override
                     public boolean onMenuItemClick(MenuItem item) {
-                        mAdapter.setSortBy(Objects.requireNonNull(sortOptions.get(item.getItemId())));
+                        SortOption chosen = Objects.requireNonNull(sortOptions.get(item.getItemId()));
+                        if (chosen.value.equals(mAdapter.getSortBy())) {
+                            boolean down = SortOrder.DESCENDING.equals(mAdapter.getSortOrder());
+                            chosen = new SortOption(chosen.name, chosen.value, down ? SortOrder.ASCENDING : SortOrder.DESCENDING);
+                        }
+                        mAdapter.setSortBy(chosen);
                         mAdapter.Retrieve();
                         item.setChecked(true);
                         updateDisplayPrefs();

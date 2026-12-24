@@ -19,10 +19,11 @@ class UserSettingPreferences(
 
 		val homesection0 = enumPreference("homesection0", HomeSectionType.LIBRARY_TILES_SMALL)
 		val homesection1 = enumPreference("homesection1", HomeSectionType.RESUME)
-		val homesection2 = enumPreference("homesection2", HomeSectionType.RESUME_AUDIO)
-		val homesection3 = enumPreference("homesection3", HomeSectionType.RESUME_BOOK)
-		val homesection4 = enumPreference("homesection4", HomeSectionType.LIVE_TV)
-		val homesection5 = enumPreference("homesection5", HomeSectionType.NEXT_UP)
+		// ultiarr: Next Up sits directly under Continue Watching unless the person arranged the rows themselves
+		val homesection2 = enumPreference("homesection2", HomeSectionType.NEXT_UP)
+		val homesection3 = enumPreference("homesection3", HomeSectionType.RESUME_AUDIO)
+		val homesection4 = enumPreference("homesection4", HomeSectionType.RESUME_BOOK)
+		val homesection5 = enumPreference("homesection5", HomeSectionType.LIVE_TV)
 		val homesection6 = enumPreference("homesection6", HomeSectionType.LATEST_MEDIA)
 		val homesection7 = enumPreference("homesection7", HomeSectionType.NONE)
 		val homesection8 = enumPreference("homesection8", HomeSectionType.NONE)

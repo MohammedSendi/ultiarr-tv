@@ -25,8 +25,8 @@ class SelectAudioAction(
 		context: Context,
 		view: View,
 	) {
-		videoPlayerAdapter.leanbackOverlayFragment.setFading(false)
 		val audioTracks = playbackController.currentStreamInfo?.selectableAudioStreams ?: return
+		videoPlayerAdapter.leanbackOverlayFragment.setFading(false)
 		val currentAudioIndex = playbackController.audioStreamIndex
 
 		dismissPopup()
