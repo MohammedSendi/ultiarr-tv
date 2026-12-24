@@ -38,7 +38,7 @@ fun HomeFocusInfo() {
 		modifier = Modifier
 			.fillMaxWidth(0.72f)
 			.height(104.dp)
-			.padding(start = 48.dp, top = 2.dp),
+			.padding(start = 56.dp, top = 2.dp),
 	) {
 		val shown = item ?: return@Column
 		val media = shown.type in setOf(

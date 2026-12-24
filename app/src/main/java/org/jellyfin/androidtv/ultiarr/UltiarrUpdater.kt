@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -113,6 +115,18 @@ fun UltiarrUpdatePrompt() {
 							onClick = {
 								val from = client ?: return@Button
 								val path = latest.download ?: return@Button
+								// Android asks once for permission to install from this app; send the person straight there.
+								if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+									val opened = runCatching {
+										context.startActivity(
+											Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+												.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+										)
+									}.isSuccess
+									message = if (opened) "Switch on Ultiarr TV on the screen that opened, press Back, then choose Update again."
+									else "Allow Ultiarr TV to install apps in the TV's settings (Apps, Security), then choose Update again."
+									return@Button
+								}
 								message = null
 								progress = 0f
 								scope.launch {
@@ -130,13 +144,14 @@ fun UltiarrUpdatePrompt() {
 									}
 								}
 							},
-						) { Text(if (message == null) "Update now" else "Try again") }
+						) { Text(if (message == null) "Update now" else "Update") }
 						Button(enabled = progress == null, onClick = close) { Text("Later") }
 					}
 				}
 			}
 		}
-		LaunchedEffect(Unit) {
+		// Also after a failed try or a trip to the TV's settings, so the remote is never left without a button.
+		LaunchedEffect(progress == null, message) {
 			repeat(30) {
 				awaitFrame()
 				if (runCatching { focus.requestFocus() }.isSuccess) return@LaunchedEffect
@@ -166,7 +181,11 @@ private suspend fun install(context: Context, apk: File, onProblem: (String) -> 
 				else -> {
 					runCatching { app.unregisterReceiver(this) }
 					val reason = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-					onProblem("The update was not installed${if (reason.isNullOrBlank()) "." else " ($reason)."}")
+					val cancelled = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, 0) == PackageInstaller.STATUS_FAILURE_ABORTED
+					onProblem(
+						if (cancelled) "The update was cancelled."
+						else "The update was not installed${if (reason.isNullOrBlank()) "." else " ($reason)."}"
+					)
 				}
 			}
 		}

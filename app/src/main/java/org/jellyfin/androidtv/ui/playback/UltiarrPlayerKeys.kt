@@ -18,7 +18,7 @@ import kotlin.math.abs
 // note says how far. Presses made in quick succession add up, the same way the player itself adds them up.
 
 private const val NOTE_TAG = "ultiarr-seek-note"
-private const val NOTE_MS = 1100L
+private const val NOTE_MS = 1300L
 
 private val handler = Handler(Looper.getMainLooper())
 private var total = 0L
