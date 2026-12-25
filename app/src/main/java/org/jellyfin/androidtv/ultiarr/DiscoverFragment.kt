@@ -126,6 +126,11 @@ internal fun WithUltiarr(content: @Composable (UltiarrClient) -> Unit) {
 	LaunchedEffect(Unit) {
 		client = UltiarrClient.find(context, api.baseUrl)
 		searching = false
+		// The network of a TV that just woke up, or a server that restarts, needs a moment: it goes on by itself.
+		while (client == null) {
+			delay(5000)
+			if (!searching && typed == null) UltiarrClient.find(context, api.baseUrl)?.let { client = it }
+		}
 	}
 
 	val current = client
@@ -177,7 +182,8 @@ private fun ServerSetup(initial: String, error: String?, known: String?, onConne
 	var address by remember { mutableStateOf(initial) }
 	val buttonFocus = remember { FocusRequester() }
 	val fieldFocus = remember { FocusRequester() }
-	LaunchedEffect(Unit) { fieldFocus.focusSoon() }
+	// With a known address there is nothing to type, so the keyboard stays away.
+	LaunchedEffect(Unit) { if (known != null) buttonFocus.focusSoon() else fieldFocus.focusSoon() }
 
 	Column(
 		modifier = Modifier.fillMaxSize().padding(horizontal = 160.dp, vertical = 40.dp),
@@ -185,7 +191,7 @@ private fun ServerSetup(initial: String, error: String?, known: String?, onConne
 	) {
 		Text("Connect to ultiarr", fontSize = 24.sp, fontWeight = FontWeight.Bold)
 		Text(
-			if (known != null) "Your ultiarr server at $known does not answer. Check that it is running and press Connect, or type another address."
+			if (known != null) "Your ultiarr server at $known does not answer. It is tried again every few seconds. Check that it is running, or type another address."
 			else "This page gets its lists from your ultiarr server. It was not found next to Jellyfin, so type its address.",
 			color = JellyfinTheme.colorScheme.listCaption,
 		)

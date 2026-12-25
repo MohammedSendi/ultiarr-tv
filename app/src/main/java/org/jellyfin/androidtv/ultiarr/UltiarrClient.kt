@@ -23,6 +23,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.UUID
 import kotlin.coroutines.resumeWithException
+import timber.log.Timber
 
 /** One title on a Discover list, as the ultiarr server sends it. */
 @Serializable
@@ -494,6 +495,7 @@ class UltiarrClient(val baseUrl: String) {
 		} catch (e: UltiarrException) {
 			throw e
 		} catch (e: Exception) {
+			Timber.w(e, "ultiarr could not be reached for ${connection.url.path}")
 			throw UltiarrException("The ultiarr server could not be reached.")
 		} finally {
 			connection.disconnect()
