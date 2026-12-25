@@ -45,6 +45,8 @@ data class DiscoverReply(
 	val items: List<DiscoverItem> = emptyList(),
 	val total: Double? = null,
 	val hasMore: Boolean = false,
+	/** What was searched for instead, when nothing had the name that was typed. */
+	val meant: String? = null,
 )
 
 @Serializable
@@ -160,7 +162,82 @@ data class MissingSeasons(
 	val title: String? = null,
 	val poster: String? = null,
 	val seasons: List<MissingSeason> = emptyList(),
+	val gaps: List<SeasonGap> = emptyList(),
+	/** The household only wants part of this series: what is missing is not mentioned. */
+	val hidden: Boolean = false,
+	val followed: Boolean = false,
 )
+
+@Serializable
+data class MissingEpisode(
+	val episode: Int = 0,
+	val title: String? = null,
+	val date: String? = null,
+	/** missing, listed, downloading or upcoming. */
+	val state: String = "missing",
+)
+
+/** Episodes that are not there in a season that is. */
+@Serializable
+data class SeasonGap(val season: Int = 0, val held: Int = 0, val episodes: List<MissingEpisode> = emptyList())
+
+/** A stretch of a season; without [from] and [to] the whole of it. [season] is its Jellyfin id when it is there. */
+@Serializable
+data class GuidePiece(val season: String? = null, val number: Int? = null, val from: Int? = null, val to: Int? = null)
+
+@Serializable
+data class GuidePart(val name: String = "", val pieces: List<GuidePiece> = emptyList(), val `when`: String? = null)
+
+@Serializable
+data class GuideOrder(val key: String = "", val name: String = "", val parts: List<Int> = emptyList())
+
+/** How a series is divided when its season numbers do not say it. */
+@Serializable
+data class SeriesGuide(
+	val state: String = "ready",
+	val special: Boolean = false,
+	val parts: List<GuidePart> = emptyList(),
+	val orders: List<GuideOrder> = emptyList(),
+	/** The right title, when Jellyfin has taken the files for another series. */
+	val really: String? = null,
+)
+
+@Serializable
+data class SubtitleLanguage(val code: String = "", val name: String = "", val have: Int = 0, val note: String = "")
+
+@Serializable
+data class SubtitleJob(
+	val what: String = "",
+	val done: Int = 0,
+	val total: Int = 0,
+	val good: Int = 0,
+	val running: Boolean = false,
+	val message: String = "",
+	val failed: Boolean = false,
+)
+
+@Serializable
+data class SubtitleState(
+	val known: Boolean = false,
+	val files: Int = 0,
+	val languages: List<SubtitleLanguage> = emptyList(),
+	val others: List<SubtitleLanguage> = emptyList(),
+	val job: SubtitleJob? = null,
+)
+
+@Serializable
+data class SubtitleChoice(
+	val n: Int = 0,
+	val name: String = "",
+	val from: String = "",
+	val exact: Boolean = false,
+	val hearing: Boolean = false,
+	val current: Boolean = false,
+	val tried: Boolean = false,
+)
+
+@Serializable
+data class SubtitleChoices(val token: String = "", val items: List<SubtitleChoice> = emptyList(), val problems: List<String> = emptyList())
 
 @Serializable
 data class CalendarEntry(
@@ -249,14 +326,16 @@ class UltiarrClient(val baseUrl: String) {
 	}
 
 	/** Adds a title. The server finds a copy and downloads it without asking again, as nobody can pick one on a TV. */
-	suspend fun request(ref: String, series: Boolean, season: Int? = null, preset: String? = null): RequestResult {
+	suspend fun request(ref: String, series: Boolean, season: Int? = null, preset: String? = null, episodes: List<Int> = emptyList()): RequestResult {
 		val body = buildJsonObject {
 			put("items", buildJsonArray {
 				add(buildJsonObject {
 					put("ref", ref)
 					// A film that is not out yet is waited for without being told to.
-					if (series) put("track", JsonPrimitive(true))
+					// Picked episodes are all that is wanted, so the series is not followed for them.
+					if (series && episodes.isEmpty()) put("track", JsonPrimitive(true))
 					if (season != null) put("seasons", buildJsonArray { add(JsonPrimitive(season)) })
+					if (episodes.isNotEmpty()) put("episodes", buildJsonArray { for (e in episodes) add(JsonPrimitive(e)) })
 					if (preset != null) put("preset", preset)
 					put("auto", JsonPrimitive(true))
 				})
@@ -276,6 +355,32 @@ class UltiarrClient(val baseUrl: String) {
 
 	suspend fun missingSeasons(jellyfinId: String): MissingSeasons =
 		json.decodeFromString(call("GET", "/api/jellyfin/seasons/${jellyfinId.replace("-", "")}", timeoutMs = 45000))
+
+	/** Whether the missing episodes of this series are mentioned. */
+	suspend fun hideMissing(jellyfinId: String, hide: Boolean) {
+		call("POST", "/api/jellyfin/seasons/${jellyfinId.replace("-", "")}", body = "{\"hide\":$hide}", timeoutMs = 45000)
+	}
+
+	suspend fun guide(jellyfinId: String): SeriesGuide =
+		json.decodeFromString(call("GET", "/api/jellyfin/guide/${jellyfinId.replace("-", "")}", timeoutMs = 8000))
+
+	suspend fun subtitles(jellyfinId: String): SubtitleState =
+		json.decodeFromString(call("GET", "/api/jellyfin/subtitles/${jellyfinId.replace("-", "")}", timeoutMs = 45000))
+
+	/** Everything there is for one video in one language. Looking through all sources takes a while. */
+	suspend fun subtitleChoices(jellyfinId: String, lang: String): SubtitleChoices =
+		json.decodeFromString(call("GET", "/api/jellyfin/subtitles/${jellyfinId.replace("-", "")}/choices?lang=$lang", timeoutMs = 170000))
+
+	/** [action] is get, replace, fix or pick. */
+	suspend fun startSubtitles(jellyfinId: String, action: String, lang: String? = null, token: String? = null, n: Int? = null) {
+		val body = buildJsonObject {
+			put("action", action)
+			if (lang != null) put("lang", lang)
+			if (token != null) put("token", token)
+			if (n != null) put("n", JsonPrimitive(n))
+		}
+		call("POST", "/api/jellyfin/subtitles/${jellyfinId.replace("-", "")}", body = body.toString(), timeoutMs = 45000)
+	}
 
 	suspend fun presets(): Presets = json.decodeFromString(call("GET", "/api/presets", timeoutMs = 8000))
 

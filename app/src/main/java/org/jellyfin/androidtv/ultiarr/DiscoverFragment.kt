@@ -496,6 +496,10 @@ internal fun OptionDialog(
 	onPick: (String) -> Unit,
 	onClose: () -> Unit,
 	doneLabel: String? = null,
+	note: String? = null,
+	width: Int = if (doneLabel != null) 470 else 340,
+	/** Back, when that is not the same as the closing button. */
+	onDismiss: () -> Unit = onClose,
 ) {
 	val first = remember { FocusRequester() }
 	val start = remember { options.indexOfFirst { it.value in selected }.coerceAtLeast(0) }
@@ -505,7 +509,7 @@ internal fun OptionDialog(
 	var armed by remember { mutableStateOf(false) }
 	DialogBase(
 		visible = true,
-		onDismissRequest = onClose,
+		onDismissRequest = onDismiss,
 		modifier = Modifier.onPreviewKeyEvent { event ->
 			val key = event.nativeKeyEvent
 			val held = !armed && (key.repeatCount > 0 || key.action == KeyEvent.ACTION_UP)
@@ -513,9 +517,10 @@ internal fun OptionDialog(
 			held && key.keyCode != KeyEvent.KEYCODE_BACK
 		},
 	) {
-		Panel(width = if (doneLabel != null) 470 else 340) {
+		Panel(width = width) {
 			Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
 				Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+				if (note != null) Text(note, fontSize = 14.sp, lineHeight = 20.sp, color = DIM_TEXT)
 				// The closing button sits beside the list, so it is one press to the right from any row.
 				Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
 					LazyColumn(

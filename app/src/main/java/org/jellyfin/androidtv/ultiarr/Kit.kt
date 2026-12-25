@@ -62,7 +62,18 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.jellyfin.androidtv.data.repository.ItemRepository
+import org.jellyfin.androidtv.preference.UserPreferences
+import org.jellyfin.sdk.api.client.extensions.itemsApi
+import java.util.UUID
 import org.jellyfin.androidtv.R
 import org.jellyfin.androidtv.ui.InteractionTrackerViewModel
 import org.jellyfin.androidtv.ui.base.Text
@@ -201,6 +212,9 @@ internal class Actions(
 	private val playbackHelper: PlaybackHelper,
 	private val playbackLauncher: PlaybackLauncher,
 	private val tracker: InteractionTrackerViewModel,
+	private val api: ApiClient,
+	private val preferences: UserPreferences,
+	private val scope: CoroutineScope,
 ) {
 	fun open(item: BaseItemDto) = when (item.type) {
 		BaseItemKind.MOVIE, BaseItemKind.SERIES, BaseItemKind.SEASON, BaseItemKind.EPISODE, BaseItemKind.PERSON ->
@@ -209,6 +223,22 @@ internal class Actions(
 		BaseItemKind.AUDIO -> playbackLauncher.launch(context, listOf(item))
 		// Everything else (music, live TV, photos) keeps the page Jellyfin has for it.
 		else -> launcher.launch(BaseItemDtoBaseRowItem(item), MutableObjectAdapter<Any>(), context)
+	}
+
+	/** Plays [first] and then the rest of [ids] in that order; null keeps the order Jellyfin has. */
+	fun playFrom(first: BaseItemDto, ids: List<UUID>?, position: Int? = null) {
+		if (ids == null || ids.size < 2 || !preferences[UserPreferences.mediaQueuingEnabled]) return play(first, position)
+		scope.launch {
+			runCatching {
+				val wanted = ids.take(60)
+				val found = withContext(Dispatchers.IO) { api.itemsApi.getItems(ids = wanted, fields = ItemRepository.itemFields).content.items }.associateBy { it.id }
+				wanted.mapNotNull { found[it] }
+			}.onSuccess { items ->
+				if (items.firstOrNull()?.id != first.id) return@onSuccess play(first, position)
+				tracker.notifyStartSession(first, items)
+				playbackLauncher.launch(context, items, position ?: items.first().userData?.playbackPositionTicks?.let { (it / 10_000).toInt() } ?: 0)
+			}.onFailure { play(first, position) }
+		}
 	}
 
 	/** Plays from [position] in milliseconds; null continues where it was left. */
@@ -237,7 +267,10 @@ internal fun rememberActions(): Actions {
 	val helper = koinInject<PlaybackHelper>()
 	val playback = koinInject<PlaybackLauncher>()
 	val tracker = koinActivityViewModel<InteractionTrackerViewModel>()
-	return remember(context) { Actions(context, navigation, launcher, helper, playback, tracker) }
+	val api = koinInject<ApiClient>()
+	val preferences = koinInject<UserPreferences>()
+	val scope = (LocalActivity.current as ComponentActivity).lifecycleScope
+	return remember(context) { Actions(context, navigation, launcher, helper, playback, tracker, api, preferences, scope) }
 }
 
 // ---------------------------------------------------------------- focus and scrolling

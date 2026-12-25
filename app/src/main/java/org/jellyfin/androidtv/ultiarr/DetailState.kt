@@ -1,5 +1,6 @@
 package org.jellyfin.androidtv.ultiarr
 
+import android.content.SharedPreferences
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -10,10 +11,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jellyfin.androidtv.data.repository.ItemRepository
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.itemsApi
@@ -49,22 +52,6 @@ internal class PartSet(val name: String, val parts: List<Part>) {
 	val missing = parts.count { it.item == null }
 }
 
-/** A season of the open series: on Jellyfin, or one that exists but is not there. */
-internal sealed interface SeasonTab {
-	val number: Int
-	val key: String
-
-	class Here(val season: BaseItemDto) : SeasonTab {
-		override val number get() = season.indexNumber ?: Int.MAX_VALUE
-		override val key get() = season.id.toString()
-	}
-
-	class Away(val show: MissingSeasons, val season: MissingSeason) : SeasonTab {
-		override val number get() = season.season
-		override val key get() = "missing-${season.season}"
-	}
-}
-
 /** Everything on the page of one title. It outlives the view, so coming back finds the page as it was left. */
 internal class DetailState(
 	private val id: UUID,
@@ -72,6 +59,7 @@ internal class DetailState(
 	private val api: ApiClient,
 	private val findClient: suspend () -> UltiarrClient?,
 	private val onClassic: (UUID) -> Unit,
+	private val prefs: SharedPreferences,
 	/** What the previous page already knew, to show at once. */
 	known: BaseItemDto? = null,
 ) {
@@ -87,9 +75,20 @@ internal class DetailState(
 		private set
 	var tabs by mutableStateOf<List<SeasonTab>>(emptyList())
 		private set
-	var open by mutableStateOf<UUID?>(null)
+	var open by mutableStateOf<String?>(null)
 		private set
-	val episodes = mutableStateMapOf<UUID, List<BaseItemDto>>()
+	val episodes = mutableStateMapOf<String, List<BaseItemDto>>()
+	/** The parts and orders of a series whose season numbers do not say how it is divided. */
+	var guide by mutableStateOf<SeriesGuide?>(null)
+		private set
+	var order by mutableStateOf("release")
+		private set
+	/** What is not in the library, for a series ultiarr knows. */
+	var missing by mutableStateOf<MissingSeasons?>(null)
+		private set
+	/** Goes up when the remote has to follow the page to another episode. */
+	var moved by mutableStateOf(0)
+		private set
 	var sets by mutableStateOf<List<PartSet>>(emptyList())
 		private set
 	var similar by mutableStateOf<List<BaseItemDto>>(emptyList())
@@ -110,17 +109,25 @@ internal class DetailState(
 	val list = LazyListState()
 	val tabList = LazyListState()
 	private val rowStates = HashMap<String, LazyListState>()
-	private var missing: MissingSeasons? = null
 	private var job: Job? = null
 	private var switching: Job? = null
 	private var wantedSeason: UUID? = null
+	/** The episode the page was opened for. It stays the one to play until it has been watched. */
+	private var wanted: BaseItemDto? = null
+	private var seasons: List<BaseItemDto> = emptyList()
 
 	fun rowState(key: String, at: Int = 0) = rowStates.getOrPut(key) { LazyListState(at.coerceAtLeast(0)) }
 
+	/** The page was opened for one episode or season, so the remote starts there. */
+	val opensOnEpisode get() = wanted != null
 	val isSeries get() = item?.type == BaseItemKind.SERIES
-	private val seriesId get() = item?.let { if (it.type == BaseItemKind.SERIES) it.id else if (it.type == BaseItemKind.EPISODE) it.seriesId else null }
+	private val seriesId get() = item?.takeIf { isSeries }?.id
+	val openTab get() = tabs.firstOrNull { it.key == open } as? SeasonTab.Here
+	/** The season the next episode belongs to. */
+	val nextTab get() = next?.let { n -> tabs.firstOrNull { it is SeasonTab.Here && it.holds(n) } as? SeasonTab.Here }
 
-	fun load() {
+	/** With [follow] the remote goes to the next episode when that has changed, as after watching one. */
+	fun load(follow: Boolean = false) {
 		if (job?.isActive == true) return
 		job = scope.launch {
 			item?.takeIf { it.type == BaseItemKind.PERSON }?.let { person ->
@@ -131,10 +138,15 @@ internal class DetailState(
 				return@launch
 			}
 			val again = item != null
+			val before = next?.id
 			try {
 				var loaded = fetch(item?.id ?: id)
 				if (loaded.type == BaseItemKind.SEASON && loaded.seriesId != null) {
 					wantedSeason = loaded.id
+					loaded = fetch(loaded.seriesId!!)
+				} else if (loaded.type == BaseItemKind.EPISODE && loaded.seriesId != null) {
+					// An episode is a place on the page of its series.
+					wanted = loaded
 					loaded = fetch(loaded.seriesId!!)
 				}
 				if (loaded.type !in setOf(BaseItemKind.MOVIE, BaseItemKind.SERIES, BaseItemKind.EPISODE, BaseItemKind.PERSON)) return@launch onClassic(id)
@@ -143,7 +155,7 @@ internal class DetailState(
 				failed = false
 				when (loaded.type) {
 					BaseItemKind.PERSON -> loadPerson(loaded)
-					BaseItemKind.SERIES, BaseItemKind.EPISODE -> loadSeasons(loaded)
+					BaseItemKind.SERIES -> loadSeasons(loaded, follow)
 					else -> Unit
 				}
 			} catch (e: CancellationException) {
@@ -151,6 +163,10 @@ internal class DetailState(
 			} catch (e: Exception) {
 				Timber.w(e, "Could not load the title")
 				failed = item == null
+			}
+			if (again && follow && isSeries && next != null && next?.id != before && focus?.first.let { it == null || it == "episodes" }) {
+				focus = "episodes" to next!!.id.toString()
+				moved++
 			}
 			ready = true
 			val loaded = item ?: return@launch
@@ -173,58 +189,122 @@ internal class DetailState(
 		series = found.filter { it.type == BaseItemKind.SERIES }
 	}
 
-	private suspend fun loadSeasons(page: BaseItemDto) = coroutineScope {
-		val show = seriesId ?: return@coroutineScope
+	private suspend fun loadSeasons(page: BaseItemDto, follow: Boolean) = coroutineScope {
+		val show = page.id
 		val seasonsJob = async(Dispatchers.IO) { api.tvShowsApi.getSeasons(seriesId = show, fields = ItemRepository.browseFields).content.items }
-		val nextJob = async(Dispatchers.IO) { runCatching { api.tvShowsApi.getNextUp(seriesId = show, limit = 1, fields = ItemRepository.browseFields).content.items.firstOrNull() }.getOrNull() }
-		val seasons = seasonsJob.await()
-		val following = nextJob.await()
-		val regular = seasons.filter { (it.indexNumber ?: 0) > 0 }
-		val start = open?.takeIf { o -> seasons.any { it.id == o } }
-			?: wantedSeason
-			?: page.seasonId?.takeIf { page.type == BaseItemKind.EPISODE }
-			?: following?.seasonId
-			?: regular.firstOrNull { it.userData?.played != true }?.id
-			?: regular.firstOrNull()?.id
-			?: seasons.firstOrNull()?.id
-		start?.let { episodes[it] = fetchEpisodes(show, it) }
-		if (page.type == BaseItemKind.SERIES) {
-			next = following
-				?: start?.let { s -> episodes[s]?.let { list -> list.firstOrNull { it.userData?.played != true } ?: list.firstOrNull() } }
+		val nextJob = async(Dispatchers.IO) { runCatching { api.tvShowsApi.getNextUp(seriesId = show, limit = 1, enableResumable = true, fields = ItemRepository.browseFields).content.items.firstOrNull() }.getOrNull() }
+		// Usually known already and there at once; when it has to be worked out the page does not wait for it.
+		if (guide == null) {
+			order = prefs.getString("series-order-$show", null) ?: "release"
+			withTimeoutOrNull(1500) { runCatching { findClient()?.guide(show.toString()) }.getOrNull() }?.takeIf { it.state == "ready" }?.let { guide = it }
 		}
-		tabs = merge(seasons)
-		if (open == null) tabs.indexOfFirst { it.key == start?.toString() }.takeIf { it > 0 }?.let { tabList.scrollToItem((it - 1).coerceAtLeast(0)) }
-		open = start
+		seasons = seasonsJob.await()
+		wanted = wanted?.let { old ->
+			val now = runCatching { fetch(old.id) }.getOrNull() ?: return@let null
+			// Watched to the end since the page was opened: from here on it is the next one's turn.
+			val watched = now.userData?.lastPlayedDate != old.userData?.lastPlayedDate && (now.userData?.playbackPositionTicks ?: 0) == 0L
+			if (watched || now.userData?.played != old.userData?.played) null else now
+		}
+		val before = next?.id
+		arrange(nextJob.await(), fresh = true, follow = { follow && it != before })
 	}
 
-	private fun merge(seasons: List<BaseItemDto>): List<SeasonTab> {
-		val away = missing?.let { m -> m.seasons.map { SeasonTab.Away(m, it) } }.orEmpty()
-		// Specials come last: hardly anyone starts with them.
-		val here = seasons.map { SeasonTab.Here(it) }.filter { !(it.season.childCount == 0 && away.any { a -> a.number == it.number }) }
-		return (here + away).sortedBy { if (it.number == 0) Int.MAX_VALUE - 1 else it.number }
+	/** Puts the tabs in place and opens the one with the next episode, or keeps the one that is open. */
+	private suspend fun arrange(following: BaseItemDto?, fresh: Boolean, follow: (UUID?) -> Boolean) {
+		val show = seriesId ?: return
+		val laidOut = layoutOf(seasons, missing, guide, order)
+		val here = laidOut.filterIsInstance<SeasonTab.Here>()
+		val regular = here.filter { !it.special }
+		val loaded = HashMap<String, List<BaseItemDto>>()
+		suspend fun episodesOf(tab: SeasonTab.Here) = loaded.getOrPut(tab.key) { (if (fresh) null else episodes[tab.key]) ?: fetchEpisodes(show, tab) }
+
+		val upNext = wanted ?: if (guide?.special == true) nextIn(coroutineScope { regular.map { tab -> async { episodesOf(tab) } }.awaitAll() }.flatten()) else following
+		val home = upNext?.let { n -> here.firstOrNull { it.holds(n) } }
+		val start = here.firstOrNull { it.key == open && !follow(upNext?.id) }
+			?: here.firstOrNull { t -> wanted == null && wantedSeason != null && t.stretches.any { it.season.id == wantedSeason } }
+			?: home
+			?: regular.firstOrNull { !it.played }
+			?: regular.firstOrNull()
+			?: here.firstOrNull()
+		val list = start?.let { episodesOf(it) }.orEmpty()
+		episodes.keys.retainAll(loaded.keys)
+		episodes.putAll(loaded)
+		next = upNext ?: list.firstOrNull { it.userData?.played != true } ?: list.firstOrNull()
+		tabs = laidOut
+		val switched = open != start?.key
+		open = start?.key
+		// Not waited for: the row may not be on the screen yet.
+		if (switched) laidOut.indexOfFirst { it.key == start?.key }.takeIf { it >= 0 }?.let { at -> scope.launch { tabList.scrollToItem((at - 1).coerceAtLeast(0)) } }
 	}
 
-	private suspend fun fetchEpisodes(show: UUID, season: UUID) = withContext(Dispatchers.IO) {
-		api.tvShowsApi.getEpisodes(seriesId = show, seasonId = season, isMissing = false, fields = ItemRepository.browseFields).content.items
+	private suspend fun fetchEpisodes(show: UUID, tab: SeasonTab.Here): List<BaseItemDto> = withContext(Dispatchers.IO) {
+		tab.stretches.groupBy { it.season.id }.map { (season, stretches) ->
+			async { api.tvShowsApi.getEpisodes(seriesId = show, seasonId = season, isMissing = false, fields = ItemRepository.browseFields).content.items.filter { e -> stretches.any { it.holds(e.indexNumber) } } }
+		}.awaitAll().flatten().distinctBy { it.id }
 	}
 
 	/** The remote is on a season: its episodes are shown after a short rest, so passing over tabs loads nothing. */
-	fun showSeason(season: UUID) {
+	fun showSeason(key: String) {
 		switching?.cancel()
-		if (season == open) return
+		if (key == open) return
 		val show = seriesId ?: return
+		val tab = tabs.firstOrNull { it.key == key } as? SeasonTab.Here ?: return
 		switching = scope.launch {
 			delay(200)
-			if (episodes[season] == null) try {
-				episodes[season] = fetchEpisodes(show, season)
+			if (episodes[key] == null) try {
+				episodes[key] = fetchEpisodes(show, tab)
 			} catch (e: CancellationException) {
 				throw e
 			} catch (e: Exception) {
 				Timber.w(e, "Could not load the episodes")
 				return@launch
 			}
-			open = season
+			open = key
 		}
+	}
+
+	/** Release order or story order. The TV remembers it for this series. */
+	fun changeOrder(key: String) {
+		order = key
+		prefs.edit().putString("series-order-$seriesId", key).apply()
+		scope.launch { relayout() }
+	}
+
+	private suspend fun relayout() {
+		open = null
+		focus = null
+		runCatching { arrange(next.takeIf { guide?.special != true }, fresh = false, follow = { true }) }.onFailure { if (it is CancellationException) throw it; Timber.w(it, "Could not arrange the seasons") }
+	}
+
+	/** Everything from [episode] on in the order of the page, for a series that has one of its own. Null for others. */
+	fun fromHere(episode: BaseItemDto): List<UUID>? {
+		if (guide?.special != true) return null
+		val all = tabs.filterIsInstance<SeasonTab.Here>().filter { !it.special || it.holds(episode) }.flatMap { episodes[it.key].orEmpty() }.map { it.id }.distinct()
+		return all.drop(all.indexOf(episode.id).coerceAtLeast(0)).takeIf { it.firstOrNull() == episode.id }
+	}
+
+	/** Asks ultiarr again what is missing, after something was added or hidden. */
+	suspend fun refreshMissing() {
+		val show = seriesId ?: return
+		val client = findClient() ?: return
+		runCatching { client.missingSeasons(show.toString()) }.onSuccess { m ->
+			missing = m.takeIf { it.ref != null }
+			tabs = layoutOf(seasons, missing, guide, order)
+		}
+	}
+
+	suspend fun hideMissing(hide: Boolean) {
+		val client = findClient() ?: throw UltiarrException("ultiarr did not answer.")
+		client.hideMissing(seriesId.toString(), hide)
+		refreshMissing()
+	}
+
+	/** Has ultiarr get these episodes and nothing else. Gives what it said. */
+	suspend fun getEpisodes(season: Int, numbers: List<Int>): String {
+		val client = findClient() ?: throw UltiarrException("ultiarr did not answer.")
+		val result = client.request(missing?.ref ?: throw UltiarrException("ultiarr does not know this series."), series = true, season = season, episodes = numbers)
+		refreshMissing()
+		return result.message.ifBlank { if (result.ok) "Added." else "The request was not accepted." }
 	}
 
 	private suspend fun loadRest(page: BaseItemDto) = coroutineScope {
@@ -239,10 +319,20 @@ internal class DetailState(
 	private suspend fun loadFromUltiarr(page: BaseItemDto) = coroutineScope {
 		val client = findClient() ?: return@coroutineScope
 		seriesId?.let { show ->
-			launch {
-				runCatching { client.missingSeasons(show.toString()) }.onSuccess { m ->
-					missing = m.takeIf { it.ref != null }
-					tabs = merge(tabs.filterIsInstance<SeasonTab.Here>().map { it.season })
+			launch { refreshMissing() }
+			if (guide == null) launch {
+				repeat(40) {
+					val g = runCatching { client.guide(show.toString()) }.getOrNull() ?: return@launch
+					if (g.state == "ready") {
+						guide = g
+						// Only a series that is divided differently changes under the eyes of who is looking.
+						if (g.special) {
+							relayout()
+							moved++
+						}
+						return@launch
+					}
+					delay(5000)
 				}
 			}
 		}

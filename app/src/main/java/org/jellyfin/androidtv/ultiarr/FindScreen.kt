@@ -63,6 +63,9 @@ import org.jellyfin.sdk.model.api.BaseItemKind
 import org.koin.android.ext.android.inject
 import org.koin.compose.koinInject
 import timber.log.Timber
+import kotlin.math.abs
+
+private fun plain(text: String) = text.lowercase().filter { it.isLetterOrDigit() }
 
 private class FoundRow(val key: String, val title: String, val home: List<BaseItemDto> = emptyList(), val found: List<DiscoverItem> = emptyList(), val wide: Boolean = false)
 
@@ -86,7 +89,29 @@ internal class FindState(private val scope: CoroutineScope, private val api: Api
 	private var asked by mutableStateOf("")
 
 	internal fun rowState(key: String) = rowStates.getOrPut(key) { LazyListState() }
-	private val rows get() = if (asked.isEmpty()) ideas else home + away
+	/** The title searched for instead, when nothing had the name that was typed. */
+	var meant by mutableStateOf<String?>(null)
+		private set
+
+	/**
+	 * Titles come before people and episodes, whether they are in the library or not. Something with exactly the name
+	 * that was typed goes first, unless the library has one like it.
+	 */
+	private val rows: List<FoundRow> get() {
+		if (asked.isEmpty()) return ideas
+		val text = plain(meant ?: asked)
+		val titles = home.filter { it.key == "titles" }
+		val owned = titles.flatMap { it.home }.map { plain(it.name.orEmpty()) to it.productionYear }
+		val more = away.map { row ->
+			// What the library already shows is not offered again.
+			FoundRow(row.key, row.title, found = row.found.filter { f -> owned.none { (name, year) -> (name == plain(f.title) || name == plain(f.original.orEmpty())) && (year == null || f.year == null || abs(year - f.year) <= 1) } })
+		}.filter { it.found.isNotEmpty() }.sortedWith(compareByDescending<FoundRow> { row -> row.found.take(5).any { plain(it.title) == text } }.thenByDescending { row -> row.found.take(5).any { text in plain(it.title) } }.thenByDescending { row -> row.found.maxOf { it.votes ?: 0.0 } })
+		val near = owned.any { (name, _) -> text in name }
+		val (first, second) = if (near || more.isEmpty()) titles to more else more to titles
+		return first + second + home.filter { it.key != "titles" }
+	}
+	/** The first rows are final, so the remote can go to them. */
+	val settled get() = !searchingHome && (!searchingAway || home.any { it.key == "titles" })
 
 	/** Rows as the screen draws them. */
 	internal fun shown(): List<Any> = rows
@@ -112,6 +137,7 @@ internal class FindState(private val scope: CoroutineScope, private val api: Api
 			focus = null
 			rowStates.clear()
 			trouble = null
+			meant = null
 			home = emptyList()
 			away = emptyList()
 			if (wanted.isEmpty()) {
@@ -122,8 +148,13 @@ internal class FindState(private val scope: CoroutineScope, private val api: Api
 			searchingHome = true
 			searchingAway = true
 			list.scrollToItem(0)
-			launch { home = searchHome(wanted); searchingHome = false }
-			launch { away = searchAway(wanted); searchingAway = false }
+			val library = launch { home = searchHome(wanted); searchingHome = false }
+			launch {
+				away = searchAway(wanted)
+				// Mistyped: the library is searched for what was meant too.
+				meant?.let { right -> library.join(); if (home.isEmpty()) home = searchHome(right) }
+				searchingAway = false
+			}
 		}
 	}
 
@@ -162,14 +193,20 @@ internal class FindState(private val scope: CoroutineScope, private val api: Api
 		val results = listOf("movie" to "Films you can add", "show" to "Series you can add", "anime" to "Anime you can add").map { (kind, title) ->
 			async {
 				runCatching {
-					FoundRow(kind, title, found = client.discover(mapOf("kind" to kind, "q" to text, "sort" to "popular", "hide" to "1")).items.take(40))
+					val reply = client.discover(mapOf("kind" to kind, "q" to text, "sort" to "popular"))
+					Triple(kind, title, reply)
 				}
 			}
 		}.awaitAll()
 		if (results.all { it.isFailure }) trouble = results.first().exceptionOrNull()?.message
+		// When one kind has the name as typed, the guesses for the others are only noise.
+		val replies = results.mapNotNull { it.getOrNull() }
+		val exact = replies.filter { (_, _, reply) -> reply.meant == null && reply.items.isNotEmpty() }
+		if (exact.none { it.first != "anime" }) meant = replies.mapNotNull { it.third.meant?.let { m -> m to (it.third.items.maxOfOrNull { i -> i.votes ?: 0.0 } ?: 0.0) } }.maxByOrNull { it.second }?.first
+		val rows = replies.filter { (_, _, reply) -> reply.meant == null || reply.meant == meant }.map { (kind, title, reply) -> FoundRow(kind, title, found = reply.items.take(40)) }
 		// A series that is also anime would stand in two rows.
-		val series = results[1].getOrNull()?.found.orEmpty().map { it.title.lowercase() to it.year }.toSet()
-		results.mapNotNull { it.getOrNull() }
+		val series = rows.firstOrNull { it.key == "show" }?.found.orEmpty().map { it.title.lowercase() to it.year }.toSet()
+		rows
 			.map { row -> if (row.key == "anime") FoundRow(row.key, row.title, found = row.found.filter { (it.title.lowercase() to it.year) !in series }) else row }
 			.filter { it.found.isNotEmpty() }
 	}
@@ -218,8 +255,11 @@ private fun FindScreen(state: FindState) {
 	// The keyboard was closed before the results were there: the remote goes to them once they are.
 	var waiting by remember { mutableStateOf(state.query.isNotEmpty() && state.focus == null) }
 	val first = rows.firstOrNull()?.let { it.key to (it.home.firstOrNull()?.id?.toString() ?: it.found.first().let { f -> "${f.kind}-${f.id}" }) }
-	LaunchedEffect(waiting, first, state.searchingHome) {
-		if (waiting && first != null && !state.searchingHome) {
+	LaunchedEffect(waiting, first, state.settled) {
+		if (first == null) return@LaunchedEffect
+		// A row that arrives above the others would otherwise stay out of sight.
+		if (state.focus == null) state.list.scrollToItem(0)
+		if (waiting && state.settled) {
 			state.focus = first
 			if (results.take()) waiting = false
 		}
@@ -254,7 +294,7 @@ private fun FindScreen(state: FindState) {
 					onQuerySubmit = {
 						state.type(state.query, now = true)
 						waiting = true
-						if (first != null) { state.focus = first; runCatching { results.requestFocus() } }
+						if (first != null && state.settled) { state.focus = first; runCatching { results.requestFocus() } }
 					},
 					modifier = Modifier.weight(1f).focusRequester(field).onFocusChanged { typing = it.isFocused },
 				)
@@ -266,6 +306,7 @@ private fun FindScreen(state: FindState) {
 					fontSize = 15.sp, color = DIM_TEXT,
 				)
 			}
+			state.meant?.let { if (!state.empty) Text("Nothing is called \"${state.query.trim()}\". Showing \"$it\" instead.", fontSize = 14.sp, color = DIM_TEXT, modifier = Modifier.padding(start = EDGE, bottom = 8.dp)) }
 			PinnedScroll(lead = 34.dp) {
 				LazyColumn(
 					state = state.list,

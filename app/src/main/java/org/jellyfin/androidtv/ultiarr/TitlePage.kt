@@ -54,7 +54,9 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** One season of a series that is already known, when the page is about adding just that season. */
-data class SeasonChoice(val ref: String, val season: Int, val date: String?, val listed: Boolean, val downloading: Boolean, val out: Boolean)
+data class SeasonChoice(val ref: String, val season: Int, val date: String?, val listed: Boolean, val downloading: Boolean, val out: Boolean, val name: String? = null, val episodes: List<Int> = emptyList()) {
+	val label get() = name ?: "Season $season"
+}
 
 /** A title that is not on Jellyfin, opened from a row or the calendar. */
 class TitleFragment : Fragment() {
@@ -77,7 +79,7 @@ class TitleFragment : Fragment() {
 		}
 		val season = remember {
 			args.getString(REF)?.let { ref ->
-				SeasonChoice(ref, args.getInt(SEASON), args.getString(DATE), args.getBoolean(LISTED), args.getBoolean(DOWNLOADING), args.getBoolean(OUT))
+				SeasonChoice(ref, args.getInt(SEASON), args.getString(DATE), args.getBoolean(LISTED), args.getBoolean(DOWNLOADING), args.getBoolean(OUT), args.getString(PART), args.getIntArray(EPISODES)?.toList().orEmpty())
 			}
 		}
 		ProvideTextStyle(JellyfinTheme.typography.default.copy(color = Color.White)) {
@@ -105,6 +107,8 @@ class TitleFragment : Fragment() {
 		private const val LISTED = "listed"
 		private const val DOWNLOADING = "downloading"
 		private const val OUT = "out"
+		private const val PART = "part"
+		private const val EPISODES = "episodes"
 
 		fun of(item: RelatedTitle): Destination.Fragment = fragmentDestination<TitleFragment> {
 			putString(IMDB, item.imdb)
@@ -137,7 +141,9 @@ class TitleFragment : Fragment() {
 			putString(POSTER, entry.poster)
 		}
 
-		fun of(show: MissingSeasons, season: MissingSeason): Destination.Fragment = fragmentDestination<TitleFragment> {
+		fun of(show: MissingSeasons, season: MissingSeason, name: String? = null, episodes: IntRange? = null): Destination.Fragment = fragmentDestination<TitleFragment> {
+			putString(PART, name)
+			putIntArray(EPISODES, episodes?.toList()?.toIntArray())
 			putString(IMDB, show.imdb)
 			putString(KIND, "show")
 			putString(TITLE, show.title)
@@ -206,7 +212,7 @@ internal fun TitlePage(
 		scope.launch {
 			try {
 				val ref = season?.ref ?: (lookedUp ?: client.pick(item).also { lookedUp = it }).ref
-				val result = client.request(ref, series = item.kind != "movie" && lookedUp?.kind != "movie", season = season?.season, preset = preset)
+				val result = client.request(ref, series = item.kind != "movie" && lookedUp?.kind != "movie", season = season?.season, preset = preset, episodes = season?.episodes.orEmpty())
 				failed = !result.ok
 				message = result.message.ifBlank { if (result.ok) "Added." else "The request was not accepted." }
 				if (result.ok) {
@@ -253,7 +259,7 @@ internal fun TitlePage(
 				}
 				Column(verticalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.weight(1f)) {
 					Text(
-						item.title + (season?.let { "  ·  Season ${it.season}" } ?: ""),
+						item.title + (season?.let { "  ·  ${it.label}" } ?: ""),
 						fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
 					)
 					val original = d?.original ?: item.original
@@ -301,7 +307,7 @@ internal fun TitlePage(
 									when {
 										failed && !busy -> "Try again"
 										waiting -> "Add to my list"
-										season != null -> "Get season ${season.season}"
+										season != null -> if (season.name != null) "Get ${season.name}" else "Get season ${season.season}"
 										state == "partial" -> "Get what is missing"
 										else -> "Add to library"
 									}
@@ -323,6 +329,7 @@ internal fun TitlePage(
 					if (canAdd && message == null) Text(
 						when {
 							waiting -> "ultiarr puts it on your list and downloads it once it is out."
+							season?.episodes?.isNotEmpty() == true -> "ultiarr downloads these ${season.episodes.size} episodes and nothing else."
 							season != null -> "ultiarr downloads this season and keeps up with new episodes."
 							item.kind == "movie" -> "ultiarr finds a good copy and downloads it."
 							else -> "ultiarr downloads every season and keeps up with new episodes."
