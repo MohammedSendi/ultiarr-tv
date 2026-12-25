@@ -76,6 +76,11 @@ import org.koin.compose.koinInject
 import java.util.Locale
 
 private const val COLUMNS = 7
+/** Apps that play a YouTube link on a TV, in order; null is whichever app claims YouTube's own kind of link. */
+private val YOUTUBE_APPS = listOf(
+	"com.google.android.youtube.tv", "com.amazon.firetv.youtube", "org.smarttube.stable",
+	"com.teamsmart.videomanager.tv", "com.google.android.youtube", null,
+)
 private val EDGE = 48.dp
 private val RATING_COLOR = Color(0xFFF5C518)
 private val MAL_COLOR = Color(0xFF4F74C8)
@@ -329,7 +334,7 @@ private fun Header(state: DiscoverState, tabFocus: FocusRequester, onDialog: (St
 		if (state.tab == DiscoverTab.ForYou) {
 			Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
 				Button(onClick = { state.suggestOthers() }) { Text("Suggest others") }
-				Text("Picked by ultiarr from what is in your library.", color = JellyfinTheme.colorScheme.listCaption)
+				Text("Picked by ultiarr from what you watched and what is in your library.", color = JellyfinTheme.colorScheme.listCaption)
 			}
 		} else {
 			Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.focusGroup()) {
@@ -551,23 +556,24 @@ private fun SearchPage(tab: DiscoverTab, initial: String, onSearch: (String) -> 
 	}
 }
 
-/** One title, with the button that adds it. */
+/** One title on a page of its own: what it is about, who made it, its trailer, and the button that adds it. */
 @Composable
 private fun DetailDialog(item: DiscoverItem, state: DiscoverState, onClose: () -> Unit) {
 	val scope = rememberCoroutineScope()
+	val context = LocalContext.current
 	val primary = remember { FocusRequester() }
 	var busy by remember { mutableStateOf(false) }
 	var message by remember { mutableStateOf<String?>(null) }
 	var failed by remember { mutableStateOf(false) }
-	var overview by remember { mutableStateOf(item.overview) }
-	val owned = item.inLibrary != null
+	var detail by remember { mutableStateOf<DiscoverDetail?>(null) }
 	var lookedUp by remember { mutableStateOf<Picked?>(null) }
+	val owned = item.inLibrary != null
 
-	// The lists carry no plot summary; the server has it, and also knows if the title is already there.
 	LaunchedEffect(item.kind, item.id) {
+		launch { detail = runCatching { state.client.detail(item) }.getOrNull() }
+		// The server also knows if the title is already there, under any of its names.
 		val picked = runCatching { state.client.pick(item) }.getOrNull() ?: return@LaunchedEffect
 		lookedUp = picked
-		if (!picked.overview.isNullOrBlank()) overview = picked.overview
 		if (picked.inLibrary != null) state.markAdded(item, picked.inLibrary)
 	}
 
@@ -578,7 +584,6 @@ private fun DetailDialog(item: DiscoverItem, state: DiscoverState, onClose: () -
 		scope.launch {
 			try {
 				val picked = lookedUp ?: state.client.pick(item)
-				if (!picked.overview.isNullOrBlank()) overview = picked.overview
 				if (picked.inLibrary != null) {
 					state.markAdded(item, picked.inLibrary)
 					message = "${picked.title} is already in your library."
@@ -599,61 +604,143 @@ private fun DetailDialog(item: DiscoverItem, state: DiscoverState, onClose: () -
 		Unit
 	}
 
-	DialogBase(visible = true, onDismissRequest = onClose) {
-		Panel(width = 760) {
-			Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-				Box(
-					Modifier
-						.width(190.dp)
-						.aspectRatio(2f / 3f)
-						.clip(RoundedCornerShape(8.dp))
-						.background(JellyfinTheme.colorScheme.background)
-				) {
-					if (item.poster != null) Poster(item.poster)
-				}
-				Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-					Text(item.title, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-					if (!item.original.isNullOrBlank() && item.original != item.title) {
-						Text(item.original, color = JellyfinTheme.colorScheme.listCaption, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-					}
-					Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-						if (item.rating != null) Chip(
-							text = "${if (item.kind == "anime") "MAL" else "IMDb"} ${ratingText(item.rating)}",
-							background = if (item.kind == "anime") MAL_COLOR else RATING_COLOR,
-							color = if (item.kind == "anime") Color.White else Color.Black,
-						)
-						Text(detailLine(item), color = JellyfinTheme.colorScheme.listCaption, fontSize = 13.sp)
-					}
-					if (item.genres.isNotEmpty()) Text(item.genres.joinToString(" · "), fontSize = 13.sp)
-					if (!item.because.isNullOrBlank()) {
-						Text("Because you have ${item.because}. ${item.why.orEmpty()}", fontSize = 13.sp)
-					}
-					overview?.takeIf { it.isNotBlank() }?.let {
-						Text(it, fontSize = 13.sp, maxLines = 6, overflow = TextOverflow.Ellipsis, color = JellyfinTheme.colorScheme.listCaption)
-					}
-					Spacer(Modifier.height(4.dp))
-					message?.let { Text(it, fontSize = 13.sp, color = if (failed) RATING_COLOR else JellyfinTheme.colorScheme.onBackground) }
-					Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-						if (!owned) Button(onClick = add, enabled = !busy, modifier = Modifier.focusRequester(primary)) {
-							Text(if (failed) "Try again" else "Add to library")
-						}
-						Button(onClick = onClose, modifier = if (owned) Modifier.focusRequester(primary) else Modifier) {
-							Text(if (owned) "In your library. Close" else "Close")
-						}
-						if (busy) CircularProgressIndicator(Modifier.width(22.dp).height(22.dp))
-					}
-					if (!owned && message == null) Text(
-						if (item.kind == "movie") "ultiarr finds a good copy and downloads it." else "ultiarr downloads every season and keeps up with new episodes.",
-						fontSize = 11.sp,
-						color = JellyfinTheme.colorScheme.listCaption,
+	val playTrailer = { id: String ->
+		// Asked for by name: left to Android, the link can go to a placeholder browser that does nothing.
+		// A TV without any of these gets told so instead.
+		val opened = YOUTUBE_APPS.any { app ->
+			val link = if (app == null) "vnd.youtube:$id" else "https://www.youtube.com/watch?v=$id"
+			runCatching {
+				context.startActivity(
+					android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(link))
+						.setPackage(app)
+						.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+				)
+			}.isSuccess
+		}
+		if (!opened) {
+			failed = true
+			message = "The trailer needs the YouTube app, which is not on this TV."
+		}
+		Unit
+	}
+
+	val d = detail
+	val overview = d?.overview ?: lookedUp?.overview ?: item.overview
+	val caption = JellyfinTheme.colorScheme.listCaption
+
+	DialogBase(visible = true, onDismissRequest = onClose, scrimColor = Color.Black) {
+		ProvideTextStyle(JellyfinTheme.typography.default.copy(color = Color.White)) {
+			Box(Modifier.fillMaxSize().background(Color(0xFF101014))) {
+				d?.backdrop?.let { url ->
+					AsyncImage(
+						model = url,
+						contentDescription = null,
+						imageLoader = koinInject<ImageLoader>(),
+						contentScale = ContentScale.Crop,
+						alpha = 0.32f,
+						modifier = Modifier.fillMaxSize(),
 					)
+				}
+				Row(
+					horizontalArrangement = Arrangement.spacedBy(32.dp),
+					modifier = Modifier.fillMaxSize().padding(horizontal = 56.dp, vertical = 40.dp),
+				) {
+					Box(
+						Modifier
+							.width(250.dp)
+							.aspectRatio(2f / 3f)
+							.clip(RoundedCornerShape(10.dp))
+							.background(JellyfinTheme.colorScheme.surface)
+					) {
+						(item.poster ?: d?.poster)?.let { Poster(it) }
+					}
+					Column(verticalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.weight(1f)) {
+						Text(item.title, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+						val original = d?.original ?: item.original
+						if (!original.isNullOrBlank() && original != item.title) {
+							Text(original, color = caption, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+						}
+						Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+							val rating = item.rating ?: d?.rating
+							if (rating != null) Chip(
+								text = "${if (item.kind == "anime") "MAL" else "IMDb"} ${ratingText(rating)}",
+								background = if (item.kind == "anime") MAL_COLOR else RATING_COLOR,
+								color = if (item.kind == "anime") Color.White else Color.Black,
+							)
+							Text(factsLine(item, d), fontSize = 14.sp)
+						}
+						val genres = d?.genres?.takeIf { it.isNotEmpty() } ?: item.genres
+						if (genres.isNotEmpty()) Text(genres.take(6).joinToString("  ·  "), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+						if (!item.because.isNullOrBlank()) {
+							Text("Because you watched or have ${item.because}. ${item.why.orEmpty()}", fontSize = 13.sp, color = RATING_COLOR)
+						}
+						Text(
+							text = overview?.takeIf { it.isNotBlank() } ?: if (d == null) "Loading the details…" else "No description is available.",
+							fontSize = 14.sp,
+							lineHeight = 20.sp,
+							maxLines = 6,
+							overflow = TextOverflow.Ellipsis,
+						)
+						if (d != null) {
+							PeopleLine("Cast", d.cast.take(6))
+							PeopleLine("Directed by", d.directors)
+							PeopleLine("Written by", d.writers)
+							PeopleLine("Studio", d.studios)
+							d.awards?.let { PeopleLine("Awards", listOf(it)) }
+						}
+						Spacer(Modifier.weight(1f))
+						message?.let { Text(it, fontSize = 14.sp, color = if (failed) RATING_COLOR else Color.White) }
+						Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.focusGroup()) {
+							if (!owned) Button(onClick = add, enabled = !busy, modifier = Modifier.focusRequester(primary)) {
+								Text(if (failed && message != null && !busy) "Try again" else "Add to library")
+							}
+							d?.trailer?.let { id ->
+								Button(onClick = { playTrailer(id) }, modifier = if (owned) Modifier.focusRequester(primary) else Modifier) { Text("▶  Watch trailer") }
+							}
+							Button(onClick = onClose, modifier = if (owned && d?.trailer == null) Modifier.focusRequester(primary) else Modifier) {
+								Text("Back")
+							}
+							if (busy) CircularProgressIndicator(Modifier.width(22.dp).height(22.dp))
+							if (owned) Chip(text = "In your library", background = OWNED_COLOR, color = Color.White)
+						}
+						if (!owned && message == null) Text(
+							if (item.kind == "movie") "ultiarr finds a good copy and downloads it." else "ultiarr downloads every season and keeps up with new episodes.",
+							fontSize = 11.sp,
+							color = caption,
+						)
+					}
 				}
 			}
 		}
-		LaunchedEffect(owned) {
+		LaunchedEffect(owned, d?.trailer) {
 			primary.focusSoon()
 		}
 	}
+}
+
+@Composable
+private fun PeopleLine(label: String, names: List<String>) {
+	if (names.isEmpty()) return
+	Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+		Text(label, fontSize = 13.sp, color = JellyfinTheme.colorScheme.listCaption)
+		Text(names.joinToString(", "), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+	}
+}
+
+private fun factsLine(item: DiscoverItem, d: DiscoverDetail?): String {
+	val year = d?.year ?: item.year
+	val end = d?.endYear
+	val runtime = d?.runtime ?: item.runtime
+	val episodes = d?.episodes ?: item.episodes
+	return listOfNotNull(
+		year?.let { if (item.kind != "movie" && end != null && end != it) "$it–$end" else "$it" },
+		runtime?.let { if (item.kind == "movie") "$it min" else "$it min an episode" },
+		d?.seasons?.let { "$it season${if (it == 1) "" else "s"}" },
+		episodes?.let { "$it episodes" },
+		item.format,
+		d?.status,
+		item.votes?.let { "${compact(it)} ${if (item.kind == "anime") "members" else "votes"}" },
+	).joinToString("  ·  ")
 }
 
 /** Focus can only be given once the target is on screen, which may be a frame or two after it is asked for. */
@@ -674,13 +761,5 @@ private fun compact(number: Double): String = when {
 
 private fun metaLine(item: DiscoverItem): String = listOfNotNull(
 	item.year?.toString(),
-	item.votes?.let { "${compact(it)} ${if (item.kind == "anime") "members" else "votes"}" },
-).joinToString(" · ")
-
-private fun detailLine(item: DiscoverItem): String = listOfNotNull(
-	item.year?.toString(),
-	item.runtime?.let { "$it min" },
-	item.format,
-	item.episodes?.let { "$it episodes" },
 	item.votes?.let { "${compact(it)} ${if (item.kind == "anime") "members" else "votes"}" },
 ).joinToString(" · ")

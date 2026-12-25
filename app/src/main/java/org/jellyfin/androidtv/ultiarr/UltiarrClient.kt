@@ -52,6 +52,7 @@ data class Recommendations(
 	val state: String = "unavailable",
 	val items: List<DiscoverItem> = emptyList(),
 	val note: String? = null,
+	val watched: Int = 0,
 )
 
 @Serializable
@@ -81,6 +82,40 @@ data class TvVersion(
 	val size: Long? = null,
 	val download: String? = null,
 )
+
+/** Everything about one title, for its page in Discover. */
+@Serializable
+data class DiscoverDetail(
+	val title: String = "",
+	val original: String? = null,
+	val year: Int? = null,
+	val endYear: Int? = null,
+	val overview: String? = null,
+	val genres: List<String> = emptyList(),
+	val runtime: Int? = null,
+	val rating: Double? = null,
+	val votes: Double? = null,
+	val poster: String? = null,
+	val backdrop: String? = null,
+	val cast: List<String> = emptyList(),
+	val directors: List<String> = emptyList(),
+	val writers: List<String> = emptyList(),
+	val studios: List<String> = emptyList(),
+	val awards: String? = null,
+	val status: String? = null,
+	val seasons: Int? = null,
+	val episodes: Int? = null,
+	val released: String? = null,
+	val trailer: String? = null,
+	val inLibrary: Int? = null,
+)
+
+@Serializable
+data class RelatedTitle(val id: String = "", val title: String = "")
+
+/** Titles on Jellyfin that belong together, in watch order. */
+@Serializable
+data class Related(val name: String? = null, val items: List<RelatedTitle> = emptyList())
 
 @Serializable
 private data class RequestReply(val results: List<RequestResult> = emptyList())
@@ -141,6 +176,14 @@ class UltiarrClient(val baseUrl: String) {
 		val reply = json.decodeFromString<RequestReply>(call("POST", "/api/request", body = body.toString(), timeoutMs = 60000))
 		return reply.results.firstOrNull() ?: throw UltiarrException("The server did not answer the request.")
 	}
+
+	suspend fun detail(item: DiscoverItem): DiscoverDetail {
+		val query = if (item.kind == "anime") "kind=anime&mal=${item.id.removePrefix("mal:")}" else "kind=${item.kind}&imdb=${item.imdb}"
+		return json.decodeFromString(call("GET", "/api/discover/detail?$query", timeoutMs = 30000))
+	}
+
+	suspend fun related(jellyfinId: String): Related =
+		json.decodeFromString(call("GET", "/api/jellyfin/related/${jellyfinId.replace("-", "")}", timeoutMs = 15000))
 
 	suspend fun tvVersion(): TvVersion = json.decodeFromString(call("GET", "/api/tv/version", timeoutMs = 8000))
 
