@@ -45,6 +45,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -157,6 +158,14 @@ internal class LibraryState(private val context: Context, private val scope: Cor
 		job = scope.launch { fetch() }
 	}
 
+	/** After an error: goes on where it stopped. */
+	fun retry() {
+		if (loading) return
+		if (items.isEmpty()) return reload()
+		error = false
+		loadMore()
+	}
+
 	/** After coming back: what was watched has changed, the list itself stays where it is. */
 	fun refresh() {
 		if (items.isEmpty()) return if (!loading) reload() else Unit
@@ -171,6 +180,7 @@ internal class LibraryState(private val context: Context, private val scope: Cor
 	}
 
 	private suspend fun fetch() {
+		val mine = currentCoroutineContext()[Job]
 		loading = true
 		error = false
 		try {
@@ -204,7 +214,7 @@ internal class LibraryState(private val context: Context, private val scope: Cor
 			items.addAll(reply.items.filter { known.add(it.id) })
 			total = if (show.order == Order.Random || reply.items.isEmpty()) items.size else reply.totalRecordCount
 			if (genres.isEmpty() && !set) runCatching {
-				genres = withContext(Dispatchers.IO) { api.genresApi.getGenres(parentId = folder.id, includeItemTypes = kinds, sortBy = setOf(ItemSortBy.SORT_NAME)).content.items }.mapNotNull { it.name }
+				genres = withContext(Dispatchers.IO) { api.genresApi.getGenres(parentId = folder.id, includeItemTypes = kinds, sortBy = setOf(ItemSortBy.SORT_NAME)).content.items }.mapNotNull { it.name }.distinct()
 			}
 		} catch (e: CancellationException) {
 			throw e
@@ -212,7 +222,8 @@ internal class LibraryState(private val context: Context, private val scope: Cor
 			Timber.w(e, "Could not load the library")
 			error = true
 		} finally {
-			loading = false
+			// Not when another list is being loaded by now.
+			if (job === mine || job?.isActive != true) loading = false
 		}
 	}
 }
@@ -290,7 +301,10 @@ private fun LibraryScreen(state: LibraryState) {
 						Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
 							when {
 								state.loading -> Spinner()
-								state.error -> Text("Jellyfin could not be reached.", color = RATING_COLOR)
+								state.error -> Trouble("Jellyfin could not be reached.") {
+								state.retry()
+								scope.launch { if (state.focus == null || !cards.take()) header.take() }
+							}
 								items.isEmpty() -> Text(if (state.narrowed) "Nothing here matches." else "Nothing here yet.", color = DIM_TEXT)
 							}
 						}

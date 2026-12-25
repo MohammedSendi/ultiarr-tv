@@ -1,14 +1,18 @@
 package org.jellyfin.androidtv.ultiarr
 
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Calendar
+import java.util.Locale
+import java.util.UUID
 
 enum class DiscoverTab(val label: String, val kind: String?) {
 	ForYou("For you", null),
@@ -71,7 +75,7 @@ object DiscoverOptions {
 	fun defaults(tab: DiscoverTab) = Filters(sort = if (tab == DiscoverTab.Anime) "popular" else "trending")
 }
 
-/** What the Discover screen is showing, and the loading behind it. */
+/** What the Discover screen is showing, and the loading behind it. It outlives the view, so coming back finds the list as it was. */
 class DiscoverState(private val scope: CoroutineScope, val client: UltiarrClient) {
 	var tab by mutableStateOf(DiscoverTab.ForYou)
 		private set
@@ -93,11 +97,26 @@ class DiscoverState(private val scope: CoroutineScope, val client: UltiarrClient
 	/** For you only: the server is still working out the suggestions. */
 	var thinking by mutableStateOf(false)
 		private set
-	var note by mutableStateOf<String?>(null)
+
+	val grid = LazyGridState()
+	/** The poster the remote is on, or was on when the page was left; null while it is on the buttons. */
+	var focus by mutableStateOf<String?>(null)
+	/** Goes up when the poster the remote was on is gone, so the focus has to be placed again. */
+	var handOver by mutableStateOf(0)
 		private set
 
-	private var page = 1
+	private var page = 0
 	private var job: Job? = null
+	private var user: UUID? = null
+	private var started = false
+
+	/** The page is on screen for [who]. Loads what is not there yet, and everything again for another person. */
+	fun start(who: UUID?) {
+		if (started && who == user && !(tab == DiscoverTab.ForYou && thinking && job?.isActive != true)) return
+		started = true
+		user = who
+		reload()
+	}
 
 	fun open(next: DiscoverTab) {
 		if (next == tab && (items.isNotEmpty() || loading)) return
@@ -114,105 +133,128 @@ class DiscoverState(private val scope: CoroutineScope, val client: UltiarrClient
 	}
 
 	fun reload() {
-		job?.cancel()
-		items.clear()
-		page = 1
-		hasMore = false
-		total = null
-		error = null
-		note = null
-		thinking = false
-		job = scope.launch {
-			loading = true
-			try {
-				if (tab == DiscoverTab.ForYou) loadRecommendations() else loadPage()
-			} catch (e: UltiarrException) {
-				error = e.message
-			} finally {
-				loading = false
-			}
-		}
+		clear()
+		load { if (tab == DiscoverTab.ForYou) loadRecommendations() else loadPage() }
 	}
 
 	fun loadMore() {
-		if (loading || !hasMore || tab == DiscoverTab.ForYou) return
-		job = scope.launch {
-			loading = true
-			try {
-				page += 1
-				loadPage()
-			} catch (e: UltiarrException) {
-				page -= 1
-				error = e.message
-				hasMore = false
-			} finally {
-				loading = false
-			}
-		}
+		if (loading || !hasMore || error != null || tab == DiscoverTab.ForYou) return
+		load { loadPage() }
+	}
+
+	/** After an error: goes on where it stopped. */
+	fun retry() {
+		if (loading) return
+		if (items.isEmpty() || tab == DiscoverTab.ForYou) return reload()
+		error = null
+		loadMore()
 	}
 
 	fun suggestOthers() {
 		if (tab != DiscoverTab.ForYou) return
-		job?.cancel()
-		items.clear()
-		error = null
-		job = scope.launch {
-			loading = true
-			try {
-				client.refreshRecommendations()
-				delay(1500)
-				loadRecommendations()
-			} catch (e: UltiarrException) {
-				error = e.message
-			} finally {
-				loading = false
-			}
+		clear()
+		load {
+			client.refreshRecommendations(user)
+			delay(1500)
+			loadRecommendations()
 		}
 	}
 
 	fun markAdded(item: DiscoverItem, mediaId: Int) {
-		val index = items.indexOfFirst { it.id == item.id && it.kind == item.kind }
+		val index = items.indexOfFirst { it.key == item.key }
 		if (index >= 0) items[index] = items[index].copy(inLibrary = mediaId)
+	}
+
+	private fun clear() {
+		job?.cancel()
+		items.clear()
+		page = 0
+		hasMore = false
+		total = null
+		error = null
+		thinking = false
+		focus = null
+	}
+
+	/** Runs [what] in place of whatever was being loaded. What was replaced can no longer touch the state. */
+	private fun load(what: suspend () -> Unit) {
+		job?.cancel()
+		loading = true
+		// Started only once [job] is set, as the scope may run it straight away.
+		job = scope.launch(start = CoroutineStart.LAZY) {
+			val mine = coroutineContext[Job]
+			try {
+				what()
+			} catch (e: UltiarrException) {
+				if (job === mine) {
+					error = e.message
+					thinking = false
+				}
+			} finally {
+				if (job === mine) loading = false
+			}
+		}
+		job?.start()
 	}
 
 	private suspend fun loadPage() {
 		val f = filters
 		val range = DiscoverOptions.years.getOrElse(f.year) { DiscoverOptions.years[0] }
-		val reply = client.discover(
-			mapOf(
-				"kind" to tab.kind.orEmpty(),
-				"sort" to f.sort,
-				"q" to f.query,
-				"genres" to f.genres.joinToString(","),
-				"yearFrom" to (range.from?.toString() ?: ""),
-				"yearTo" to (range.to?.toString() ?: ""),
-				"minRating" to f.rating,
-				"hide" to if (f.hideOwned) "1" else "",
-				"page" to page.toString(),
+		// With filters on, a page can hold nothing new although there is more behind it.
+		repeat(BARREN_PAGES) {
+			val reply = client.discover(
+				mapOf(
+					"kind" to tab.kind.orEmpty(),
+					"sort" to f.sort,
+					"q" to f.query,
+					"genres" to f.genres.joinToString(","),
+					"yearFrom" to (range.from?.toString() ?: ""),
+					"yearTo" to (range.to?.toString() ?: ""),
+					"minRating" to f.rating,
+					"hide" to if (f.hideOwned) "1" else "",
+					"page" to (page + 1).toString(),
+				)
 			)
-		)
-		genres = reply.genres
-		total = reply.total?.toLong()
-		hasMore = reply.hasMore
-		val seen = items.map { it.id }.toHashSet()
-		items.addAll(reply.items.filter { seen.add(it.id) })
+			page += 1
+			genres = reply.genres
+			total = reply.total?.toLong()
+			hasMore = reply.hasMore
+			val seen = items.mapTo(HashSet()) { it.key }
+			val fresh = reply.items.filter { seen.add(it.key) }
+			items.addAll(fresh)
+			if (fresh.isNotEmpty() || !hasMore) return
+		}
+		hasMore = false
 	}
 
-	private suspend fun loadRecommendations() {
-		while (true) {
-			val reply = client.recommendations()
-			note = reply.note
-			thinking = reply.state == "working"
-			if (reply.items.isNotEmpty() || reply.state != "working") {
-				val order = listOf("movie", "show", "anime")
-				items.clear()
-				items.addAll(reply.items.sortedBy { order.indexOf(it.kind) })
-				if (reply.state == "unavailable" && reply.items.isEmpty()) {
-					error = reply.note ?: "Suggestions are not available. The AI model in ultiarr may not be set up."
-				}
-				if (reply.state != "working") return
+	private suspend fun loadRecommendations() = followRecommendations({ client.recommendations(user) }) { reply ->
+		thinking = reply.state == "working"
+		// From here on the footer says what is going on; the ring is for the first answer only.
+		loading = false
+		val order = listOf("movie", "show", "anime")
+		val next = reply.items.sortedBy { order.indexOf(it.kind) }
+		if (next != items.toList()) {
+			items.clear()
+			items.addAll(next)
+			if (focus != null && next.none { it.key == focus }) {
+				focus = null
+				handOver += 1
 			}
-			delay(5000)
+		}
+		if (reply.state == "unavailable" && next.isEmpty()) {
+			error = reply.note ?: "Suggestions are not available. The AI model in ultiarr may not be set up."
 		}
 	}
+
+	private companion object {
+		/** So many pages in a row without anything new, and the list is taken to be at its end. */
+		const val BARREN_PAGES = 8
+	}
+}
+
+/** Under the filters: how much of the list is there. */
+internal fun countLine(shown: Int, total: Long?, hasMore: Boolean): String = when {
+	!hasMore -> if (shown == 1) "1 title" else "%,d titles".format(Locale.US, shown)
+	total != null && total > shown -> "Showing %,d of %,d. More load as you go down.".format(Locale.US, shown, total)
+	else -> "Showing %,d so far. More load as you go down.".format(Locale.US, shown)
 }

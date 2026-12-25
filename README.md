@@ -1,3 +1,29 @@
+# Ultiarr TV
+
+**This is an unofficial fork of [Jellyfin for Android TV](https://github.com/jellyfin/jellyfin-androidtv) (based on
+v0.20.3). It is not made, endorsed or supported by the Jellyfin project. Please do not report problems with this app
+to Jellyfin.**
+
+It is meant for people who run an ultiarr server next to Jellyfin. What it adds:
+
+- **Discover**: browse films, series and anime by popularity, rating, year and genre, with suggestions for the person
+  who is signed in, and add titles with the remote.
+- **Calendar and downloads**: what comes out when, and what is being downloaded.
+- **New pages** for home, libraries, titles, people and search. Search covers the library and what could be added to it.
+- **Series pages** that show missing seasons and episodes, and the parts and viewing orders of series that have them.
+- **Subtitles** that can be found, replaced and checked from the title's page.
+- **Player**: left and right skip at once, the skip prompt names what it skips, and trailers play inside the app.
+- **Updates** offered by the ultiarr server. Android asks before anything is installed.
+
+The app has its own application id, so it installs next to the official one. How it is built and updated is described in
+[ultiarr/README.md](ultiarr/README.md). The fork's own code is in `app/src/main/java/org/jellyfin/androidtv/ultiarr/`;
+the git history since the tag `v0.20.3` shows every change to the official files, made from December 2026 on.
+
+Like the original, it is free software under the [GNU General Public License, version 2](LICENSE). The rest of this page
+is the README of the official app; its download links and badges are for that app, not for this one.
+
+---
+
 <h1 align="center">Jellyfin for Android TV</h1>
 <h3 align="center">Part of the <a href="https://jellyfin.org">Jellyfin Project</a></h3>
 

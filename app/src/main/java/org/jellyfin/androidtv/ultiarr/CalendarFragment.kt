@@ -25,7 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -43,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,26 +76,37 @@ private val STUCK_COLOR = Color(0xFFD9822B)
 
 /** What comes out when, and what is being downloaded right now. */
 class CalendarFragment : Fragment() {
+	private val memory = CalendarMemory()
+
 	override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?) = content {
 		ProvideTextStyle(JellyfinTheme.typography.default.copy(color = JellyfinTheme.colorScheme.onBackground)) {
 			Column(Modifier.fillMaxSize()) {
 				MainToolbar(MainToolbarActiveButton.Calendar)
-				WithUltiarr { CalendarScreen(it) }
+				WithUltiarr { CalendarScreen(it, memory) }
 			}
 		}
 	}
 }
 
+/** What was on the page, so coming back from a title finds it as it was left. */
+private class CalendarMemory {
+	var days by mutableStateOf<List<Pair<String, List<Release>>>?>(null)
+	val grid = LazyGridState()
+	/** The card the remote is on; null while it is on the tabs. */
+	var focus by mutableStateOf<String?>(null)
+}
+
 @Composable
-private fun CalendarScreen(client: UltiarrClient) {
+private fun CalendarScreen(client: UltiarrClient, memory: CalendarMemory) {
 	var downloads by rememberSaveable { mutableStateOf(false) }
 	val tabFocus = remember { FocusRequester() }
+	val cardFocus = remember { FocusRequester() }
 	val active = ButtonDefaults.colors(containerColor = ACCENT_COLOR, contentColor = Color.White)
 
 	Column(Modifier.fillMaxSize()) {
 		Row(
 			horizontalArrangement = Arrangement.spacedBy(8.dp),
-			modifier = Modifier.padding(start = EDGE, end = EDGE, top = 4.dp, bottom = 10.dp).focusGroup(),
+			modifier = Modifier.padding(start = EDGE, end = EDGE, top = 4.dp, bottom = 10.dp).onFocusChanged { if (it.hasFocus) memory.focus = null }.focusGroup(),
 		) {
 			Button(
 				onClick = { downloads = false },
@@ -107,13 +119,14 @@ private fun CalendarScreen(client: UltiarrClient) {
 				modifier = if (downloads) Modifier.focusRequester(tabFocus) else Modifier,
 			) { Text("Downloads", fontWeight = FontWeight.Bold) }
 		}
-		if (downloads) Downloads(client) else ComingUp(client, tabFocus)
+		if (downloads) Downloads(client) else ComingUp(client, memory, tabFocus, cardFocus)
 	}
-	LaunchedEffect(Unit) { tabFocus.focusSoon() }
+	LaunchedEffect(Unit) { if (downloads || memory.focus == null || !cardFocus.focusSoon()) tabFocus.focusSoon() }
 }
 
 /** The episodes of one series on one day, or one film. */
 private data class Release(val first: CalendarEntry, val count: Int, val lastEpisode: Int, val states: Set<String>) {
+	val key get() = "${first.date}-${first.mediaId}-${first.season}"
 	val line: String
 		get() = when {
 			first.season <= 0 -> "Film"
@@ -152,16 +165,16 @@ private fun byDay(entries: List<CalendarEntry>): List<Pair<String, List<Release>
 }
 
 @Composable
-private fun ComingUp(client: UltiarrClient, tabFocus: FocusRequester) {
+private fun ComingUp(client: UltiarrClient, memory: CalendarMemory, tabFocus: FocusRequester, cardFocus: FocusRequester) {
 	val navigation = koinInject<NavigationRepository>()
 	val scope = rememberCoroutineScope()
-	val grid = rememberLazyGridState()
-	var days by remember { mutableStateOf<List<Pair<String, List<Release>>>?>(null) }
+	val grid = memory.grid
 	var error by remember { mutableStateOf<String?>(null) }
+	var tries by remember { mutableStateOf(0) }
 
-	LaunchedEffect(client) {
+	LaunchedEffect(client, tries) {
 		try {
-			days = byDay(client.calendar(DAYS_AHEAD))
+			memory.days = byDay(client.calendar(DAYS_AHEAD))
 		} catch (e: UltiarrException) {
 			error = e.message
 		}
@@ -174,9 +187,15 @@ private fun ComingUp(client: UltiarrClient, tabFocus: FocusRequester) {
 		}
 	}
 
-	val list = days
+	val list = memory.days
 	when {
-		error != null -> Centered { Text(error.orEmpty(), color = RATING_COLOR) }
+		error != null && list == null -> Centered {
+			Trouble(error.orEmpty()) {
+				error = null
+				tries++
+				scope.launch { tabFocus.focusSoon() }
+			}
+		}
 		list == null -> Centered { Spinner() }
 		list.isEmpty() -> Centered { Text("Nothing is planned in the next three months.", color = JellyfinTheme.colorScheme.listCaption) }
 		else -> LazyVerticalGrid(
@@ -191,9 +210,12 @@ private fun ComingUp(client: UltiarrClient, tabFocus: FocusRequester) {
 				item(key = day, span = { GridItemSpan(maxLineSpan) }) {
 					Text(day, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
 				}
-				items(releases.size, key = { "$day-${releases[it].first.date}-${releases[it].first.mediaId}-${releases[it].first.season}" }) { index ->
+				items(releases.size, key = { "$day-${releases[it].key}" }) { index ->
 					val release = releases[index]
-					ReleaseCard(release, onClick = { if (release.first.imdb != null) navigation.navigate(TitleFragment.of(release.first)) })
+					ReleaseCard(
+						release, onClick = { if (release.first.imdb != null) navigation.navigate(TitleFragment.of(release.first)) },
+						modifier = (if (release.key == memory.focus) Modifier.focusRequester(cardFocus) else Modifier).onFocusChanged { if (it.hasFocus) memory.focus = release.key },
+					)
 				}
 			}
 		}
@@ -201,7 +223,7 @@ private fun ComingUp(client: UltiarrClient, tabFocus: FocusRequester) {
 }
 
 @Composable
-private fun ReleaseCard(release: Release, onClick: () -> Unit) {
+private fun ReleaseCard(release: Release, onClick: () -> Unit, modifier: Modifier = Modifier) {
 	val interaction = remember { MutableInteractionSource() }
 	val focused by interaction.collectIsFocusedAsState()
 	val shape = RoundedCornerShape(8.dp)
@@ -213,7 +235,7 @@ private fun ReleaseCard(release: Release, onClick: () -> Unit) {
 	}
 
 	Column(
-		modifier = Modifier
+		modifier = modifier
 			.zIndex(if (focused) 1f else 0f)
 			.scale(if (focused) 1.07f else 1f)
 			.clickable(interactionSource = interaction, indication = null, onClick = onClick),

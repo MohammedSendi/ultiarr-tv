@@ -41,10 +41,19 @@ internal fun SubtitleDialog(item: BaseItemDto, onClose: () -> Unit, onChanged: (
 	DisposableEffect(Unit) { onDispose { open[0] = false } }
 
 	fun watch(c: UltiarrClient) = scope.launch {
+		var silent = 0
 		while (true) {
 			delay(1500)
-			val now = runCatching { c.subtitles(id) }.getOrNull() ?: continue
-			val job = now.job ?: break
+			val now = runCatching { c.subtitles(id) }.getOrNull()
+			val job = now?.job
+			// No answer a few times over, or nothing known of the work: the server was stopped or started again.
+			if (now == null && ++silent < 20) continue
+			if (now == null || job == null) {
+				working = null
+				result = if (now == null) "ultiarr stopped answering." else "ultiarr is no longer working on it."
+				break
+			}
+			silent = 0
 			state = now
 			if (job.running) {
 				working = job

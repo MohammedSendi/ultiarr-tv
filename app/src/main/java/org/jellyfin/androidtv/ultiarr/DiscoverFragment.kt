@@ -28,11 +28,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -47,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
@@ -58,11 +60,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.fragment.app.Fragment
 import androidx.fragment.compose.content
+import androidx.lifecycle.lifecycleScope
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import org.jellyfin.androidtv.auth.repository.UserRepository
 import org.jellyfin.androidtv.ui.base.JellyfinTheme
 import org.jellyfin.androidtv.ui.base.ProvideTextStyle
 import org.jellyfin.androidtv.ui.base.Text
@@ -86,6 +91,9 @@ internal val OWNED_COLOR = Color(0xFF2E9E5B)
 
 /** Browse and request films, series and anime through the ultiarr server, with a TV remote. */
 class DiscoverFragment : Fragment() {
+	// The state belongs to the page, not to its view, so the tab, filters and list survive a visit to another page.
+	private var state: DiscoverState? = null
+
 	override fun onCreateView(
 		inflater: LayoutInflater,
 		container: ViewGroup?,
@@ -95,8 +103,9 @@ class DiscoverFragment : Fragment() {
 			Column(Modifier.fillMaxSize()) {
 				MainToolbar(MainToolbarActiveButton.Discover)
 				WithUltiarr { client ->
-					val scope = rememberCoroutineScope()
-					DiscoverScreen(remember(client) { DiscoverState(scope, client) })
+					DiscoverScreen(remember(client) {
+						state?.takeIf { it.client.baseUrl == client.baseUrl } ?: DiscoverState(lifecycleScope, client).also { state = it }
+					})
 				}
 			}
 		}
@@ -112,6 +121,7 @@ internal fun WithUltiarr(content: @Composable (UltiarrClient) -> Unit) {
 	var client by remember { mutableStateOf<UltiarrClient?>(null) }
 	var searching by remember { mutableStateOf(true) }
 	var setupError by remember { mutableStateOf<String?>(null) }
+	var typed by remember { mutableStateOf<String?>(null) }
 
 	LaunchedEffect(Unit) {
 		client = UltiarrClient.find(context, api.baseUrl)
@@ -123,12 +133,14 @@ internal fun WithUltiarr(content: @Composable (UltiarrClient) -> Unit) {
 		current != null -> content(current)
 		searching -> Centered { Spinner() }
 		else -> ServerSetup(
-			initial = UltiarrClient.savedUrl(context).orEmpty(),
+			initial = typed ?: UltiarrClient.savedUrl(context).orEmpty(),
 			error = setupError,
+			known = UltiarrClient.savedUrl(context),
 			onConnect = { input ->
+				typed = input
 				val url = UltiarrClient.normalize(input)
 				if (url == null) {
-					setupError = "Type the address of your ultiarr server, for example 192.168.1.20:8787."
+					setupError = "Type the address of your ultiarr server, for example 192.168.1.5:8787."
 				} else scope.launch {
 					searching = true
 					val candidate = UltiarrClient(url)
@@ -151,8 +163,17 @@ internal fun Centered(content: @Composable () -> Unit) {
 	Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
 }
 
+/** Something went wrong, with a button to try again, so the remote has somewhere to go. */
 @Composable
-private fun ServerSetup(initial: String, error: String?, onConnect: (String) -> Unit) {
+internal fun Trouble(text: String, modifier: Modifier = Modifier, onRetry: () -> Unit) {
+	Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+		Text(text, color = RATING_COLOR)
+		Button(onClick = onRetry, modifier = modifier) { Text("Try again") }
+	}
+}
+
+@Composable
+private fun ServerSetup(initial: String, error: String?, known: String?, onConnect: (String) -> Unit) {
 	var address by remember { mutableStateOf(initial) }
 	val buttonFocus = remember { FocusRequester() }
 	val fieldFocus = remember { FocusRequester() }
@@ -164,7 +185,8 @@ private fun ServerSetup(initial: String, error: String?, onConnect: (String) -> 
 	) {
 		Text("Connect to ultiarr", fontSize = 24.sp, fontWeight = FontWeight.Bold)
 		Text(
-			"This page gets its lists from your ultiarr server. It was not found next to Jellyfin, so type its address.",
+			if (known != null) "Your ultiarr server at $known does not answer. Check that it is running and press Connect, or type another address."
+			else "This page gets its lists from your ultiarr server. It was not found next to Jellyfin, so type its address.",
 			color = JellyfinTheme.colorScheme.listCaption,
 		)
 		SearchTextInput(
@@ -180,21 +202,28 @@ private fun ServerSetup(initial: String, error: String?, onConnect: (String) -> 
 
 @Composable
 private fun DiscoverScreen(state: DiscoverState) {
-	val grid = rememberLazyGridState()
+	val grid = state.grid
 	val scope = rememberCoroutineScope()
 	val tabFocus = remember { FocusRequester() }
+	val cardFocus = remember { FocusRequester() }
+	val users = koinInject<UserRepository>()
+	val person by remember { users.currentUser.filterNotNull() }.collectAsState(users.currentUser.value)
 	var dialog by remember { mutableStateOf<String?>(null) }
 	var opened by remember { mutableStateOf<DiscoverItem?>(null) }
 
-	LaunchedEffect(Unit) {
-		state.reload()
+	LaunchedEffect(state, person?.id) { state.start(person?.id) }
+	// The remote starts on the open tab, and after coming back on the poster it was on.
+	LaunchedEffect(state.handOver) {
+		if (state.focus != null && cardFocus.focusSoon()) return@LaunchedEffect
+		if (grid.firstVisibleItemIndex > 0) grid.scrollToItem(0)
 		tabFocus.focusSoon()
 	}
 
 	// Load the next page a few rows before the end is reached.
 	LaunchedEffect(grid, state) {
-		snapshotFlow { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }.collect { last ->
-			if (last >= grid.layoutInfo.totalItemsCount - COLUMNS * 3) state.loadMore()
+		// Also looked at when a page has come in: it may not have filled the screen.
+		snapshotFlow { !state.loading && (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= state.items.size - COLUMNS * 3 }.collect { near ->
+			if (near) state.loadMore()
 		}
 	}
 
@@ -239,15 +268,19 @@ private fun DiscoverScreen(state: DiscoverState) {
 		modifier = Modifier.fillMaxSize(),
 	) {
 		item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
-			Header(state, tabFocus, onDialog = { dialog = it })
+			Header(state, person?.name, tabFocus, onDialog = { dialog = it }, modifier = Modifier.onFocusChanged { if (it.hasFocus) state.focus = null })
 		}
 
 		for ((label, list) in sections) {
 			if (label.isNotEmpty()) item(key = "section-$label", span = { GridItemSpan(maxLineSpan) }) {
 				Text(label, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
 			}
-			items(list.size, key = { "${list[it].kind}-${list[it].id}" }) { index ->
-				PosterCard(list[index], forYou = state.tab == DiscoverTab.ForYou, onClick = { opened = list[index] })
+			items(list.size, key = { list[it].key }) { index ->
+				val item = list[index]
+				PosterCard(
+					item, forYou = state.tab == DiscoverTab.ForYou, onClick = { opened = item },
+					modifier = (if (item.key == state.focus) Modifier.focusRequester(cardFocus) else Modifier).onFocusChanged { if (it.hasFocus) state.focus = item.key },
+				)
 			}
 		}
 
@@ -256,8 +289,17 @@ private fun DiscoverScreen(state: DiscoverState) {
 				val error = state.error
 				when {
 					state.loading -> Spinner()
-					error != null -> Text(error, color = RATING_COLOR)
-					state.thinking -> Text("ultiarr is still choosing titles for you. This takes a few minutes the first time.", color = JellyfinTheme.colorScheme.listCaption)
+					error != null -> Trouble(error) {
+						state.retry()
+						// The button goes away: back to the last poster, or to the tabs when there is none.
+						scope.launch { if (state.focus == null || !cardFocus.focusSoon()) tabFocus.focusSoon() }
+					}
+					state.thinking -> Text(
+						if (state.items.isEmpty()) "ultiarr is choosing titles for you. This takes a few minutes the first time. They appear here by themselves."
+						else "ultiarr is choosing new titles for you. They appear here by themselves.",
+						color = JellyfinTheme.colorScheme.listCaption,
+					)
+					state.items.isEmpty() && state.tab == DiscoverTab.ForYou -> Text("There are no suggestions right now.", color = JellyfinTheme.colorScheme.listCaption)
 					state.items.isEmpty() -> Text("Nothing matches these filters.", color = JellyfinTheme.colorScheme.listCaption)
 				}
 			}
@@ -308,7 +350,7 @@ private fun DiscoverScreen(state: DiscoverState) {
 	opened?.let { item ->
 		DialogBase(visible = true, onDismissRequest = { opened = null }, scrimColor = Color.Black) {
 			TitlePage(
-				item = state.items.firstOrNull { it.id == item.id && it.kind == item.kind } ?: item,
+				item = state.items.firstOrNull { it.key == item.key } ?: item,
 				client = state.client,
 				onClose = { opened = null },
 				onAdded = { state.markAdded(item, it) },
@@ -318,11 +360,11 @@ private fun DiscoverScreen(state: DiscoverState) {
 }
 
 @Composable
-private fun Header(state: DiscoverState, tabFocus: FocusRequester, onDialog: (String) -> Unit) {
+private fun Header(state: DiscoverState, person: String?, tabFocus: FocusRequester, onDialog: (String) -> Unit, modifier: Modifier = Modifier) {
 	val active = ButtonDefaults.colors(containerColor = ACCENT_COLOR, contentColor = Color.White)
 	val filters = state.filters
 
-	Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+	Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = modifier.padding(bottom = 4.dp)) {
 		Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.focusGroup()) {
 			for (tab in DiscoverTab.entries) {
 				Button(
@@ -336,7 +378,11 @@ private fun Header(state: DiscoverState, tabFocus: FocusRequester, onDialog: (St
 		if (state.tab == DiscoverTab.ForYou) {
 			Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
 				Button(onClick = { state.suggestOthers() }) { Text("Suggest others") }
-				Text("Picked by ultiarr from what you watched and what is in your library.", color = JellyfinTheme.colorScheme.listCaption)
+				Text(
+					if (state.thinking && state.items.isNotEmpty()) "ultiarr is choosing new titles for you. They appear here by themselves."
+					else "Picked for ${person ?: "you"}, going by what was finished, given up and marked as a favourite.",
+					color = JellyfinTheme.colorScheme.listCaption,
+				)
 			}
 		} else {
 			Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.focusGroup()) {
@@ -367,14 +413,8 @@ private fun Header(state: DiscoverState, tabFocus: FocusRequester, onDialog: (St
 				) { Text(if (filters.hideOwned) "Hiding what I have" else "Showing what I have") }
 			}
 
-			val total = state.total
-			val count = state.items.size
-			if (count > 0) Text(
-				text = when {
-					total != null && total > count -> "Showing $count of ${"%,d".format(Locale.US, total)}. More load as you go down."
-					state.hasMore -> "Showing $count so far. More load as you go down."
-					else -> "$count titles"
-				},
+			if (state.items.isNotEmpty()) Text(
+				text = countLine(state.items.size, state.total, state.hasMore),
 				color = JellyfinTheme.colorScheme.listCaption,
 				fontSize = 12.sp,
 			)
@@ -383,13 +423,13 @@ private fun Header(state: DiscoverState, tabFocus: FocusRequester, onDialog: (St
 }
 
 @Composable
-private fun PosterCard(item: DiscoverItem, forYou: Boolean, onClick: () -> Unit) {
+private fun PosterCard(item: DiscoverItem, forYou: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
 	val interaction = remember { MutableInteractionSource() }
 	val focused by interaction.collectIsFocusedAsState()
 	val shape = RoundedCornerShape(8.dp)
 
 	Column(
-		modifier = Modifier
+		modifier = modifier
 			.zIndex(if (focused) 1f else 0f)
 			.scale(if (focused) 1.07f else 1f)
 			.clickable(interactionSource = interaction, indication = null, onClick = onClick),
@@ -524,6 +564,8 @@ internal fun OptionDialog(
 				// The closing button sits beside the list, so it is one press to the right from any row.
 				Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
 					LazyColumn(
+						// The choice in use may be far down, and only what is on screen can get the focus.
+						state = rememberLazyListState((start - 2).coerceAtLeast(0)),
 						verticalArrangement = Arrangement.spacedBy(6.dp),
 						modifier = Modifier.weight(1f).heightIn(max = 340.dp).focusGroup(),
 					) {
@@ -574,12 +616,14 @@ private fun SearchPage(tab: DiscoverTab, initial: String, onSearch: (String) -> 
 	}
 }
 
-/** Focus can only be given once the target is on screen, which may be a frame or two after it is asked for. */
-internal suspend fun FocusRequester.focusSoon() {
+/** Focus can only be given once the target is on screen, which may be a frame or two after it is asked for. False when it never came. */
+internal suspend fun FocusRequester.focusSoon(): Boolean {
 	repeat(30) {
 		awaitFrame()
-		if (runCatching { requestFocus() }.isSuccess) return
+		// A target that is not there gives false, not an exception.
+		if (runCatching { requestFocus() }.getOrDefault(false)) return true
 	}
+	return false
 }
 
 internal fun ratingText(rating: Double): String = String.format(Locale.US, if (rating >= 10) "%.0f" else "%.1f", rating)

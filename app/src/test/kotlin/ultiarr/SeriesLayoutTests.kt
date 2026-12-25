@@ -60,4 +60,12 @@ class SeriesLayoutTests : FunSpec({
 		nextIn(listOf(episode(1, 1, played = true, day = 1), episode(1, 2, at = 50, day = 2), episode(1, 3)))!!.indexNumber shouldBe 2
 		nextIn(listOf(episode(1, 1), episode(1, 2)))!!.indexNumber shouldBe 1
 	}
+
+	test("no two entries share a key, whatever the server sends") {
+		val twice = guide.copy(orders = listOf(GuideOrder("release", "Release order", listOf(0, 1, 1, 2))))
+		layoutOf(listOf(season(1), season(2)), MissingSeasons(seasons = listOf(MissingSeason(9), MissingSeason(9))), twice, "release").map { it.key }.let { it shouldBe it.distinct() }
+		val split = SeasonTab.Here("a", "Part", listOf(Stretch(season(1), 1, 9), Stretch(season(1), 20, 29)))
+		val gone = MissingSeasons(ref = "x", gaps = listOf(SeasonGap(1, 0, ((1..9) + (20..29) + listOf(3)).map { MissingEpisode(it) })))
+		slotsOf(split, emptyList(), gone).map { it.key }.let { it.size shouldBe 2; it shouldBe it.distinct() }
+	}
 })

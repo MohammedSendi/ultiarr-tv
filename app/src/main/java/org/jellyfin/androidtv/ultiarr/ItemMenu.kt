@@ -100,8 +100,9 @@ internal fun DeleteDialog(item: BaseItemDto, onClose: () -> Unit, onDeleted: () 
 		options = listOf(Option("no", "No, keep it"), Option("yes", "Yes, delete it")),
 		selected = emptySet(),
 		onPick = { pick ->
-			if (pick == "no") onClose()
-			else if (!busy) {
+			if (busy) Unit
+			else if (pick == "no") onClose()
+			else {
 				busy = true
 				scope.launch {
 					runCatching { withContext(Dispatchers.IO) { api.libraryApi.deleteItem(item.id) } }
@@ -115,6 +116,7 @@ internal fun DeleteDialog(item: BaseItemDto, onClose: () -> Unit, onDeleted: () 
 				}
 			}
 		},
-		onClose = onClose,
+		// Once it is being deleted the page stays until that is done, as it has to close too.
+		onClose = { if (!busy) onClose() },
 	)
 }

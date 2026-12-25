@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import org.jellyfin.androidtv.auth.repository.ServerRepository
 import org.jellyfin.androidtv.auth.repository.SessionRepository
+import org.jellyfin.androidtv.auth.repository.UserRepository
 import org.jellyfin.androidtv.data.repository.NotificationsRepository
 import org.jellyfin.androidtv.data.repository.UserViewsRepository
 import org.jellyfin.androidtv.data.service.BackgroundService
@@ -41,6 +42,7 @@ class HomeFragment : Fragment() {
 	private val sessionRepository by inject<SessionRepository>()
 	private val serverRepository by inject<ServerRepository>()
 	private val notificationRepository by inject<NotificationsRepository>()
+	private val users by inject<UserRepository>()
 	private val api by inject<ApiClient>()
 	private val views by inject<UserViewsRepository>()
 	private val sections by inject<UserSettingPreferences>()
@@ -50,7 +52,8 @@ class HomeFragment : Fragment() {
 	// ultiarr: the screen itself is in HomeScreen.kt. The state belongs to the page, not to its view, so it survives
 	// going to another page and back.
 	private val state by lazy {
-		HomeState(lifecycleScope, api, views, sections, preferences) { UltiarrClient.find(requireContext(), api.baseUrl) }
+		val context = requireContext().applicationContext
+		HomeState(lifecycleScope, api, views, sections, preferences, { users.currentUser.value?.id }) { UltiarrClient.find(context, api.baseUrl) }
 	}
 
 	override fun onCreateView(

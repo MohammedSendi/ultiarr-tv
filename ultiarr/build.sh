@@ -25,9 +25,13 @@ if [ "${1:-}" = "--merge-upstream" ]; then
 	else
 		echo "Merging official release $latest"
 		if ! git merge --no-edit "$latest"; then
-			git merge --abort
-			echo "The official changes in $latest touch the same lines as ours. Merge it by hand." >&2
-			exit 2
+			# Files under .github that this fork has removed stay removed, also when the official ones changed.
+			git status --porcelain | sed -n 's/^DU \(\.github\/.*\)$/\1/p' | while read -r file; do git rm --quiet -- "$file"; done
+			if [ -n "$(git diff --name-only --diff-filter=U)" ] || ! git commit --no-edit; then
+				git merge --abort
+				echo "The official changes in $latest touch the same lines as ours. Merge it by hand." >&2
+				exit 2
+			fi
 		fi
 	fi
 fi

@@ -3,6 +3,9 @@ package org.jellyfin.androidtv.ultiarr
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.ViewGroup
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -17,11 +20,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.Fragment
 import androidx.fragment.compose.content
+import androidx.lifecycle.lifecycleScope
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
@@ -169,8 +173,11 @@ internal fun TitlePage(
 	upcoming: Boolean = false,
 	releaseDate: String? = null,
 ) {
-	val scope = rememberCoroutineScope()
+	// Adding goes on when the page is closed right after the press.
+	val scope = (LocalActivity.current as ComponentActivity).lifecycleScope
 	val context = LocalContext.current
+	val open = remember { booleanArrayOf(true) }
+	DisposableEffect(Unit) { onDispose { open[0] = false } }
 	val primary = remember { FocusRequester() }
 	var busy by remember { mutableStateOf(false) }
 	var message by remember { mutableStateOf<String?>(null) }
@@ -224,6 +231,7 @@ internal fun TitlePage(
 				message = e.message
 			} finally {
 				busy = false
+				if (!open[0]) message?.let { Toast.makeText(context.applicationContext, it, Toast.LENGTH_LONG).show() }
 			}
 		}
 		Unit
@@ -282,7 +290,7 @@ internal fun TitlePage(
 					val genres = d?.genres?.takeIf { it.isNotEmpty() } ?: item.genres
 					if (genres.isNotEmpty()) Text(genres.take(6).joinToString("  ·  "), fontSize = 14.sp, fontWeight = FontWeight.Bold)
 					if (!item.because.isNullOrBlank()) {
-						Text("Because you watched or have ${item.because}. ${item.why.orEmpty()}", fontSize = 13.sp, color = RATING_COLOR)
+						Text("Suggested because of ${item.because}. ${item.why.orEmpty()}", fontSize = 13.sp, color = RATING_COLOR)
 					}
 					Text(
 						text = overview?.takeIf { it.isNotBlank() } ?: if (!loaded) "Loading the details…" else "No description is available.",
@@ -341,7 +349,8 @@ internal fun TitlePage(
 			}
 		}
 	}
-	LaunchedEffect(canAdd, d?.trailer) {
+	// A trailer that comes in later does not pull the remote away from the button that adds.
+	LaunchedEffect(canAdd, if (canAdd) null else d?.trailer) {
 		if (!choosing) primary.focusSoon()
 	}
 

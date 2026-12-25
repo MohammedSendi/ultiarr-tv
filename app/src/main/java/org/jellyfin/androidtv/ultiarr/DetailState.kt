@@ -111,6 +111,11 @@ internal class DetailState(
 	private val rowStates = HashMap<String, LazyListState>()
 	private var job: Job? = null
 	private var switching: Job? = null
+	private var rest: Job? = null
+	private var fromUltiarr: Job? = null
+	private var guiding: Job? = null
+	/** Set when the page has to be loaded once more; true when the remote should follow. */
+	private var reload: Boolean? = null
 	private var wantedSeason: UUID? = null
 	/** The episode the page was opened for. It stays the one to play until it has been watched. */
 	private var wanted: BaseItemDto? = null
@@ -128,52 +133,69 @@ internal class DetailState(
 
 	/** With [follow] the remote goes to the next episode when that has changed, as after watching one. */
 	fun load(follow: Boolean = false) {
-		if (job?.isActive == true) return
-		job = scope.launch {
-			item?.takeIf { it.type == BaseItemKind.PERSON }?.let { person ->
-				// Jellyfin may look a person up online before it answers, so what they are in does not wait for that.
-				launch { runCatching { fetch(person.id) }.onSuccess { item = it } }
-				runCatching { loadPerson(person) }.onFailure { Timber.w(it, "Could not load what the person is in") }
-				ready = true
-				return@launch
-			}
-			val again = item != null
-			val before = next?.id
-			try {
-				var loaded = fetch(item?.id ?: id)
-				if (loaded.type == BaseItemKind.SEASON && loaded.seriesId != null) {
-					wantedSeason = loaded.id
-					loaded = fetch(loaded.seriesId!!)
-				} else if (loaded.type == BaseItemKind.EPISODE && loaded.seriesId != null) {
-					// An episode is a place on the page of its series.
-					wanted = loaded
-					loaded = fetch(loaded.seriesId!!)
-				}
-				if (loaded.type !in setOf(BaseItemKind.MOVIE, BaseItemKind.SERIES, BaseItemKind.EPISODE, BaseItemKind.PERSON)) return@launch onClassic(id)
-				item = loaded
-				version = version?.let { v -> runCatching { fetch(v.id) }.getOrNull() }
-				failed = false
-				when (loaded.type) {
-					BaseItemKind.PERSON -> loadPerson(loaded)
-					BaseItemKind.SERIES -> loadSeasons(loaded, follow)
-					else -> Unit
-				}
-			} catch (e: CancellationException) {
-				throw e
-			} catch (e: Exception) {
-				Timber.w(e, "Could not load the title")
-				failed = item == null
-			}
-			if (again && follow && isSeries && next != null && next?.id != before && focus?.first.let { it == null || it == "episodes" }) {
-				focus = "episodes" to next!!.id.toString()
-				moved++
-			}
-			ready = true
-			val loaded = item ?: return@launch
-			if (!again && loaded.type != BaseItemKind.PERSON) launch { loadRest(loaded) }
-			// These can change while the page is open in the background: something was added from it.
-			if (loaded.type != BaseItemKind.PERSON) launch { loadFromUltiarr(loaded) }
+		if (job?.isActive == true) {
+			// What is being loaded may be from before the change this was called for.
+			reload = follow || reload == true
+			return
 		}
+		job = scope.launch {
+			var following: Boolean? = follow
+			while (following != null) {
+				reload = null
+				loadPage(following)
+				following = reload
+			}
+		}
+	}
+
+	private suspend fun loadPage(follow: Boolean) {
+		item?.takeIf { it.type == BaseItemKind.PERSON }?.let { person ->
+			// Jellyfin may look a person up online before it answers, so what they are in does not wait for that.
+			scope.launch { runCatching { fetch(person.id) }.onSuccess { item = it } }
+			runCatching { loadPerson(person) }.onFailure { Timber.w(it, "Could not load what the person is in") }
+			ready = true
+			return
+		}
+		val again = item != null
+		val before = next?.id
+		try {
+			var loaded = fetch(item?.id ?: id)
+			if (loaded.type == BaseItemKind.SEASON && loaded.seriesId != null) {
+				wantedSeason = loaded.id
+				loaded = fetch(loaded.seriesId!!)
+			} else if (loaded.type == BaseItemKind.EPISODE && loaded.seriesId != null) {
+				// An episode is a place on the page of its series.
+				wanted = loaded
+				loaded = fetch(loaded.seriesId!!)
+			}
+			if (loaded.type !in setOf(BaseItemKind.MOVIE, BaseItemKind.SERIES, BaseItemKind.EPISODE, BaseItemKind.PERSON)) return onClassic(id)
+			item = loaded
+			version = version?.let { v -> runCatching { fetch(v.id) }.getOrNull() }
+			failed = false
+			when (loaded.type) {
+				BaseItemKind.PERSON -> loadPerson(loaded)
+				BaseItemKind.SERIES -> loadSeasons(loaded, follow)
+				else -> Unit
+			}
+		} catch (e: CancellationException) {
+			throw e
+		} catch (e: Exception) {
+			Timber.w(e, "Could not load the title")
+			failed = item == null
+		}
+		if (again && follow && isSeries && next != null && next?.id != before && focus?.first.let { it == null || it == "episodes" }) {
+			focus = "episodes" to next!!.id.toString()
+			moved++
+		}
+		ready = true
+		val loaded = item ?: return
+		if (loaded.type == BaseItemKind.PERSON) return
+		// Not part of this job: these can take minutes, and the page has to be able to load again in the meantime.
+		if (rest == null) rest = scope.launch { loadRest(loaded) }
+		// These can change while the page is open in the background: something was added from it.
+		fromUltiarr?.cancel()
+		fromUltiarr = scope.launch { loadFromUltiarr(loaded) }
+		if (isSeries && guide == null && guiding?.isActive != true) guiding = scope.launch { waitForGuide(loaded.id) }
 	}
 
 	private suspend fun fetch(id: UUID) = withContext(Dispatchers.IO) { api.userLibraryApi.getItem(id).content }
@@ -271,9 +293,15 @@ internal class DetailState(
 	}
 
 	private suspend fun relayout() {
+		val before = open
 		open = null
 		focus = null
-		runCatching { arrange(next.takeIf { guide?.special != true }, fresh = false, follow = { true }) }.onFailure { if (it is CancellationException) throw it; Timber.w(it, "Could not arrange the seasons") }
+		runCatching { arrange(next.takeIf { guide?.special != true }, fresh = false, follow = { true }) }.onFailure { 
+			if (it is CancellationException) throw it
+			Timber.w(it, "Could not arrange the seasons")
+			// The tabs are still the old ones, so the one that was open stays open.
+			if (open == null) open = before
+		}
 	}
 
 	/** Everything from [episode] on in the order of the page, for a series that has one of its own. Null for others. */
@@ -316,26 +344,26 @@ internal class DetailState(
 		}
 	}
 
+	private suspend fun waitForGuide(show: UUID) {
+		val client = findClient() ?: return
+		repeat(40) {
+			val g = runCatching { client.guide(show.toString()) }.getOrNull() ?: return
+			if (g.state == "ready") {
+				guide = g
+				// Only a series that is divided differently changes under the eyes of who is looking.
+				if (g.special) {
+					relayout()
+					moved++
+				}
+				return
+			}
+			delay(5000)
+		}
+	}
+
 	private suspend fun loadFromUltiarr(page: BaseItemDto) = coroutineScope {
 		val client = findClient() ?: return@coroutineScope
-		seriesId?.let { show ->
-			launch { refreshMissing() }
-			if (guide == null) launch {
-				repeat(40) {
-					val g = runCatching { client.guide(show.toString()) }.getOrNull() ?: return@launch
-					if (g.state == "ready") {
-						guide = g
-						// Only a series that is divided differently changes under the eyes of who is looking.
-						if (g.special) {
-							relayout()
-							moved++
-						}
-						return@launch
-					}
-					delay(5000)
-				}
-			}
-		}
+		if (isSeries) launch { refreshMissing() }
 		if (page.type != BaseItemKind.EPISODE) launch {
 			runCatching {
 				val groups = client.related(page.id.toString()).groups
@@ -349,7 +377,7 @@ internal class DetailState(
 						val home = part.id?.toUUIDOrNull()
 						if (home != null) found[home]?.let { Part(part, it, index) } else Part(part, null, index)
 					})
-				}.filter { it.parts.size > 1 }
+				}.filter { it.parts.size > 1 }.distinctBy { it.name }
 				// Each set opens on this title, so what comes before and after it is in view.
 				for (set in next) rowState("set-${set.name}", set.parts.indexOfFirst { it.item?.id == page.id } - 1)
 				sets = next

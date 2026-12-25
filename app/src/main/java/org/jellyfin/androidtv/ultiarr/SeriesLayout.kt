@@ -50,7 +50,7 @@ internal sealed interface Slot {
 
 	/** More is missing than there is, so it takes one place instead of dozens. */
 	class LacksMany(val gap: SeasonGap, val held: Int) : Slot {
-		override val key get() = "gaps-${gap.season}"
+		override val key get() = "gaps-${gap.season}-${gap.episodes.firstOrNull()?.episode}"
 	}
 }
 
@@ -59,7 +59,7 @@ internal sealed interface Slot {
  * chosen; whatever the guide does not know is still shown.
  */
 internal fun layoutOf(seasons: List<BaseItemDto>, missing: MissingSeasons?, guide: SeriesGuide?, order: String): List<SeasonTab> {
-	val away = missing?.seasons.orEmpty().filter { missing?.hidden != true || it.listed || it.downloading || it.state == "upcoming" || it.state == "announced" }
+	val away = missing?.seasons.orEmpty().distinctBy { it.season }.filter { missing?.hidden != true || it.listed || it.downloading || it.state == "upcoming" || it.state == "announced" }
 	val present = seasons.filter { s -> !(s.childCount == 0 && missing?.seasons.orEmpty().any { it.season == s.indexNumber }) }
 	fun plain(s: BaseItemDto) = SeasonTab.Here(s.id.toString(), s.name ?: "Season ${s.indexNumber ?: "?"}", listOf(Stretch(s)))
 	fun gone(s: MissingSeason) = SeasonTab.Away("missing-${s.season}", "Season ${s.season}", missing!!, s)
@@ -72,7 +72,7 @@ internal fun layoutOf(seasons: List<BaseItemDto>, missing: MissingSeasons?, guid
 
 	val used = HashSet<UUID>()
 	val usedAway = HashSet<Int>()
-	val parts = (guide.orders.firstOrNull { it.key == order } ?: guide.orders.firstOrNull())?.parts ?: guide.parts.indices.toList()
+	val parts = (guide.orders.firstOrNull { it.key == order } ?: guide.orders.firstOrNull())?.parts?.distinct() ?: guide.parts.indices.toList()
 	val tabs = parts.mapNotNull { index ->
 		val part = guide.parts.getOrNull(index) ?: return@mapNotNull null
 		val here = part.pieces.mapNotNull { piece ->
@@ -101,7 +101,7 @@ internal fun slotsOf(tab: SeasonTab.Here, episodes: List<BaseItemDto>, missing: 
 	for (stretch in tab.stretches) {
 		val number = stretch.season.indexNumber ?: continue
 		val gap = missing.gaps.firstOrNull { it.season == number } ?: continue
-		val lacks = gap.episodes.filter { stretch.holds(it.episode) }
+		val lacks = gap.episodes.distinctBy { it.episode }.filter { stretch.holds(it.episode) }
 		if (lacks.isEmpty()) continue
 		val mine = episodes.filter { it.seasonId == stretch.season.id || it.parentIndexNumber == number }
 		val end = out.indexOfLast { it is Slot.Has && it.episode in mine } + 1

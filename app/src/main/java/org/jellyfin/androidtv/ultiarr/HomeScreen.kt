@@ -46,6 +46,7 @@ import coil3.request.allowHardware
 import coil3.toBitmap
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,6 +55,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import org.jellyfin.androidtv.constant.HomeSectionType
 import org.jellyfin.androidtv.data.repository.ItemRepository
@@ -105,6 +107,7 @@ internal class HomeState(
 	private val views: UserViewsRepository,
 	private val sections: UserSettingPreferences,
 	private val preferences: UserPreferences,
+	private val user: () -> UUID?,
 	private val findClient: suspend () -> UltiarrClient?,
 ) {
 	var rows by mutableStateOf<List<HomeRow>>(emptyList())
@@ -121,9 +124,12 @@ internal class HomeState(
 		private set
 	private val rowStates = HashMap<String, LazyListState>()
 	private var fromServer: List<HomeRow> = emptyList()
-	private var fromUltiarr: List<HomeRow> = emptyList()
+	private var coming = HomeRow("coming", "Coming up on your list", emptyList())
+	private var picks = HomeRow("picks", "You might like", emptyList())
+	private var picksFor: UUID? = null
 	private var job: Job? = null
-	private var ultiarrAt = 0L
+	private var comingAt = 0L
+	private var picksAt = 0L
 
 	fun rowState(key: String) = rowStates.getOrPut(key) { LazyListState() }
 
@@ -140,6 +146,12 @@ internal class HomeState(
 
 	fun load() {
 		job?.cancel()
+		val who = user()
+		if (who != picksFor) {
+			picksFor = who
+			picks = HomeRow(picks.key, picks.title, emptyList())
+			picksAt = 0
+		}
 		job = scope.launch {
 			try {
 				fromServer = jellyfin()
@@ -152,18 +164,17 @@ internal class HomeState(
 			show()
 			loaded = true
 			// Suggestions and dates hardly change, so they are not asked for on every return to this page.
-			if (System.currentTimeMillis() - ultiarrAt > 15 * 60_000L) {
-				val client = findClient() ?: return@launch
-				fromUltiarr = suggestions(client)
-				if (fromUltiarr.isNotEmpty()) ultiarrAt = System.currentTimeMillis()
-				show()
-			}
+			val old = System.currentTimeMillis() - 15 * 60_000L
+			if (comingAt > old && picksAt > old) return@launch
+			val client = findClient() ?: return@launch
+			if (comingAt <= old) launch { loadComing(client) }
+			if (picksAt <= old) launch { loadPicks(client, who) }
 		}
 	}
 
 	private fun show() {
 		val before = rows
-		rows = fromServer + fromUltiarr
+		rows = fromServer + listOf(coming, picks).filter { it.entries.isNotEmpty() }
 		val (row, card) = focus ?: (null to null)
 		val same = rows.firstOrNull { it.key == row }
 		if (same?.entries?.any { it.key == card } != true) {
@@ -176,8 +187,10 @@ internal class HomeState(
 	}
 
 	private suspend fun jellyfin(): List<HomeRow> = withContext(Dispatchers.IO) {
-		coroutineScope {
-			val wanted = sections.activeHomesections
+		// In an ordinary scope the first row that fails would cancel all the others.
+		supervisorScope {
+			// The same section can be chosen twice in the settings; one row is enough.
+			val wanted = sections.activeHomesections.distinct()
 			val libraries = async { views.views.first().toList() }
 			val jobs = wanted.mapNotNull { section ->
 				when (section) {
@@ -232,17 +245,31 @@ internal class HomeState(
 		}.awaitAll()
 	}
 
-	private suspend fun suggestions(client: UltiarrClient): List<HomeRow> = coroutineScope {
-		val picks = async { runCatching { client.recommendations().items.filter { it.inLibrary == null } }.getOrDefault(emptyList()) }
-		val dates = async { runCatching { client.calendar(30) }.getOrDefault(emptyList()) }
-		val today = LocalDate.now()
-		val coming = dates.await()
-			.filter { e -> e.imdb != null && e.tracked && parseDate(e.date)?.isBefore(today) == false && e.state != "available" }
-			.sortedBy { it.date }.distinctBy { it.mediaId }.take(20)
-		listOf(
-			HomeRow("coming", "Coming up on your list", coming.map { HomeEntry.Coming(it) }),
-			HomeRow("picks", "You might like", picks.await().take(30).map { HomeEntry.Found(it) }),
-		).filter { it.entries.isNotEmpty() }
+	private suspend fun loadComing(client: UltiarrClient) {
+		try {
+			val today = LocalDate.now()
+			val dates = client.calendar(30)
+				.filter { e -> e.imdb != null && e.tracked && parseDate(e.date)?.isBefore(today) == false && e.state != "available" }
+				.sortedBy { it.date }.distinctBy { it.mediaId }.take(20)
+			coming = HomeRow(coming.key, coming.title, dates.map { HomeEntry.Coming(it) })
+			comingAt = System.currentTimeMillis()
+			show()
+		} catch (e: UltiarrException) {
+			Timber.w(e, "Could not load what is coming")
+		}
+	}
+
+	/** The first time for a person the server needs minutes to choose, so the row may come in later. */
+	private suspend fun loadPicks(client: UltiarrClient, who: UUID?) {
+		try {
+			followRecommendations({ client.recommendations(who) }) { reply ->
+				picks = HomeRow(picks.key, picks.title, reply.items.filter { it.inLibrary == null }.take(30).map { HomeEntry.Found(it) })
+				if (reply.state != "working") picksAt = System.currentTimeMillis()
+				show()
+			}
+		} catch (e: UltiarrException) {
+			Timber.w(e, "Could not load the suggestions")
+		}
 	}
 }
 

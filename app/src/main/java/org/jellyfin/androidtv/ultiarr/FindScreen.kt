@@ -43,6 +43,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jellyfin.androidtv.auth.repository.UserRepository
 import org.jellyfin.androidtv.data.repository.ItemRepository
 import org.jellyfin.androidtv.data.service.BackgroundService
 import org.jellyfin.androidtv.ui.base.JellyfinTheme
@@ -63,6 +64,7 @@ import org.jellyfin.sdk.model.api.BaseItemKind
 import org.koin.android.ext.android.inject
 import org.koin.compose.koinInject
 import timber.log.Timber
+import java.util.UUID
 import kotlin.math.abs
 
 private fun plain(text: String) = text.lowercase().filter { it.isLetterOrDigit() }
@@ -70,7 +72,7 @@ private fun plain(text: String) = text.lowercase().filter { it.isLetterOrDigit()
 private class FoundRow(val key: String, val title: String, val home: List<BaseItemDto> = emptyList(), val found: List<DiscoverItem> = emptyList(), val wide: Boolean = false)
 
 /** One search over everything: the library first, then what could be added to it. */
-internal class FindState(private val scope: CoroutineScope, private val api: ApiClient, private val findClient: suspend () -> UltiarrClient?) {
+internal class FindState(private val scope: CoroutineScope, private val api: ApiClient, private val user: () -> UUID?, private val findClient: suspend () -> UltiarrClient?) {
 	var query by mutableStateOf("")
 		private set
 	private var home by mutableStateOf<List<FoundRow>>(emptyList())
@@ -86,6 +88,10 @@ internal class FindState(private val scope: CoroutineScope, private val api: Api
 	val list = LazyListState()
 	private val rowStates = HashMap<String, LazyListState>()
 	private var job: Job? = null
+	private var typing: Job? = null
+	private var ideasJob: Job? = null
+	private var ideasFor: UUID? = null
+	private var ideasDone = false
 	private var asked by mutableStateOf("")
 
 	internal fun rowState(key: String) = rowStates.getOrPut(key) { LazyListState() }
@@ -118,43 +124,63 @@ internal class FindState(private val scope: CoroutineScope, private val api: Api
 	val empty get() = rows.isEmpty()
 	val done get() = asked.isNotEmpty() && !searchingHome && !searchingAway
 
+	/** Suggestions for who is signed in, for as long as nothing is typed. They can take minutes the first time. */
 	fun start() {
-		if (ideas.isEmpty()) scope.launch {
-			val picks = runCatching { findClient()?.recommendations()?.items?.filter { it.inLibrary == null }?.take(30) }.getOrNull().orEmpty()
-			if (picks.isNotEmpty()) ideas = listOf(FoundRow("ideas", "You might like", found = picks))
+		val who = user()
+		if (who != ideasFor) {
+			ideasFor = who
+			ideas = emptyList()
+			ideasDone = false
+			ideasJob?.cancel()
+		}
+		if (ideasDone || ideasJob?.isActive == true) return
+		ideasJob = scope.launch {
+			val client = findClient() ?: return@launch
+			try {
+				followRecommendations({ client.recommendations(who) }) { reply ->
+					val picks = reply.items.filter { it.inLibrary == null }.take(30)
+					// Not while the remote is on one of them.
+					if (picks.isNotEmpty() && (ideas.isEmpty() || focus == null)) ideas = listOf(FoundRow("ideas", "You might like", found = picks))
+					ideasDone = reply.state != "working"
+				}
+			} catch (e: UltiarrException) {
+				Timber.w(e, "Could not load the suggestions")
+			}
 		}
 	}
 
 	fun type(text: String, now: Boolean = false) {
 		query = text
 		val wanted = text.trim()
-		if (wanted == asked) return
-		job?.cancel()
-		job = scope.launch {
+		// Also when the text is back at what was searched for: a search for what was typed in between is off.
+		typing?.cancel()
+		if (wanted == asked && !(now && done && trouble != null)) return
+		typing = scope.launch {
 			// The first letters match half of everything, so a short pause in the typing is waited for.
 			if (!now) delay(500)
-			asked = wanted
-			focus = null
-			rowStates.clear()
-			trouble = null
-			meant = null
-			home = emptyList()
-			away = emptyList()
-			if (wanted.isEmpty()) {
-				searchingHome = false
-				searchingAway = false
-				return@launch
-			}
-			searchingHome = true
-			searchingAway = true
-			list.scrollToItem(0)
-			val library = launch { home = searchHome(wanted); searchingHome = false }
-			launch {
-				away = searchAway(wanted)
-				// Mistyped: the library is searched for what was meant too.
-				meant?.let { right -> library.join(); if (home.isEmpty()) home = searchHome(right) }
-				searchingAway = false
-			}
+			job?.cancel()
+			job = scope.launch { search(wanted) }
+		}
+	}
+
+	private suspend fun search(wanted: String) = coroutineScope {
+		asked = wanted
+		focus = null
+		rowStates.clear()
+		trouble = null
+		meant = null
+		home = emptyList()
+		away = emptyList()
+		searchingHome = wanted.isNotEmpty()
+		searchingAway = wanted.isNotEmpty()
+		if (wanted.isEmpty()) return@coroutineScope
+		list.scrollToItem(0)
+		val library = launch { home = searchHome(wanted); searchingHome = false }
+		launch {
+			away = searchAway(wanted)
+			// Mistyped: the library is searched for what was meant too.
+			meant?.let { right -> library.join(); if (home.isEmpty()) home = searchHome(right) }
+			searchingAway = false
 		}
 	}
 
@@ -215,11 +241,14 @@ internal class FindState(private val scope: CoroutineScope, private val api: Api
 class FindFragment : Fragment() {
 	private val api by inject<ApiClient>()
 	private val backgroundService by inject<BackgroundService>()
-	private val state by lazy { FindState(lifecycleScope, api) { UltiarrClient.find(requireContext(), api.baseUrl) } }
+	private val users by inject<UserRepository>()
+	private val state by lazy {
+		val context = requireContext().applicationContext
+		FindState(lifecycleScope, api, { users.currentUser.value?.id }) { UltiarrClient.find(context, api.baseUrl) }
+	}
 
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
-		state.start()
 		arguments?.getString(SearchFragment.EXTRA_QUERY)?.takeIf { it.isNotBlank() }?.let { state.type(it, now = true) }
 	}
 
@@ -230,6 +259,7 @@ class FindFragment : Fragment() {
 	override fun onResume() {
 		super.onResume()
 		backgroundService.clearBackgrounds()
+		state.start()
 	}
 }
 

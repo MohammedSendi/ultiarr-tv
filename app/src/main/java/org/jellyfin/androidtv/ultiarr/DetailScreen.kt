@@ -92,13 +92,15 @@ class DetailFragment : Fragment() {
 	private val navigation by inject<NavigationRepository>()
 	private val backgroundService by inject<BackgroundService>()
 	private val state by lazy {
+		// Adding something goes on after the page is closed, when the page itself has no context any more.
+		val context = requireContext().applicationContext
 		DetailState(
 			id = requireArguments().getString("ItemId")!!.toUUID(),
 			scope = lifecycleScope,
 			api = api,
-			findClient = { UltiarrClient.find(requireContext(), api.baseUrl) },
+			findClient = { UltiarrClient.find(context, api.baseUrl) },
 			onClassic = { navigation.navigate(Destinations.classicDetails(it), replace = true) },
-			prefs = requireContext().getSharedPreferences("ultiarr", Context.MODE_PRIVATE),
+			prefs = context.getSharedPreferences("ultiarr", Context.MODE_PRIVATE),
 			known = arguments?.getString("Known")?.let { runCatching { Json.decodeFromString<BaseItemDto>(it) }.getOrNull() },
 		)
 	}
