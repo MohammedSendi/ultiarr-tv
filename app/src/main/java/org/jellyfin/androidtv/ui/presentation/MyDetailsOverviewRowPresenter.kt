@@ -19,9 +19,7 @@ class MyDetailsOverviewRowPresenter(
 		private val binding get() = detailRowView.binding
 
 		fun setItem(row: MyDetailsOverviewRow) {
-			// ultiarr: an episode's page says which series it belongs to
-			val seriesName = row.item.seriesName?.takeIf { row.item.type == BaseItemKind.EPISODE && it.isNotBlank() }
-			setTitle(if (seriesName != null) "$seriesName · ${row.item.name}" else row.item.name)
+			setTitle(row.item.name)
 
 			InfoLayoutHelper.addInfoRow(view.context, row.item, row.item.mediaSources?.getOrNull(row.selectedMediaSourceIndex), binding.fdMainInfoRow, false)
 			binding.fdGenreRow.text = row.item.genres?.joinToString(" / ")

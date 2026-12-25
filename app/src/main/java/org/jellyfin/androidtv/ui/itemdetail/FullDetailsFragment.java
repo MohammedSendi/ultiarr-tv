@@ -101,37 +101,15 @@ import java.util.UUID;
 
 import kotlin.Lazy;
 import kotlinx.serialization.json.Json;
-import org.jellyfin.androidtv.ultiarr.SeriesSeasons;
 import timber.log.Timber;
 
-public class FullDetailsFragment extends Fragment implements RecordingIndicatorView, View.OnKeyListener, org.jellyfin.androidtv.ultiarr.RelatedHost {
-    private SeriesSeasons mSeriesSeasons;
-
-    @Override
-    public void selectInRow(Row row, int position, boolean enter) {
-        selectInRow(row, position, enter, 12);
-    }
-
-    // The row is drawn a moment after it is added, so this tries until it is on screen.
-    private void selectInRow(Row row, int position, boolean enter, int tries) {
-        new Handler().postDelayed(() -> {
-            if (mRowsAdapter == null || mRowsFragment == null || !isAdded() || getView() == null) return;
-            int index = mRowsAdapter.indexOf(row);
-            if (index < 0) return;
-            if (enter && mRowsFragment.getSelectedPosition() != index) mRowsFragment.setSelectedPosition(index, false);
-            RowPresenter.ViewHolder holder = mRowsFragment.getRowViewHolder(index);
-            if (holder instanceof androidx.leanback.widget.ListRowPresenter.ViewHolder && holder.getRow() == row) {
-                ((androidx.leanback.widget.ListRowPresenter.ViewHolder) holder).getGridView().setSelectedPosition(position);
-                if (enter) ((androidx.leanback.widget.ListRowPresenter.ViewHolder) holder).getGridView().requestFocus();
-            } else if (tries > 0) selectInRow(row, position, enter, tries - 1);
-        }, 250);
-    }
-
+public class FullDetailsFragment extends Fragment implements RecordingIndicatorView, View.OnKeyListener {
 
     private int BUTTON_SIZE;
 
     TextUnderButton mResumeButton;
     private TextUnderButton mVersionsButton;
+    TextUnderButton mPrevButton;
     private TextUnderButton mRecordButton;
     private TextUnderButton mRecSeriesButton;
     private TextUnderButton mSeriesSettingsButton;
@@ -145,6 +123,7 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
     protected UUID mChannelId;
     protected BaseRowItem mCurrentItem;
     private Instant mLastUpdated;
+    public UUID mPrevItemId;
 
     private RowsSupportFragment mRowsFragment;
     private MutableObjectAdapter<Row> mRowsAdapter;
@@ -254,7 +233,6 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
         if (mBaseItem != null) {
             backgroundService.getValue().setBackground(mBaseItem);
         }
-        if (mSeriesSeasons != null) mSeriesSeasons.refresh();
 
         //Update information that may have changed - delay slightly to allow changes to take on the server
         new Handler().postDelayed(new Runnable() {
@@ -462,10 +440,9 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
                                 getString(R.string.lbl_seasons),
                                 String.format("%d", Utils.getSafeValue(item.getChildCount(), 0)));
                     } else {
-                        // ultiarr: nothing is shown when the director is not known, instead of "Directed by [Unknown]"
-                        firstRow = director == null ? new InfoItem() : new InfoItem(
+                        firstRow = new InfoItem(
                                 getString(R.string.lbl_directed_by),
-                                director.getName());
+                                director != null ? director.getName() : getString(R.string.lbl_bracket_unknown));
                     }
                     mDetailsOverviewRow.setInfoItem1(firstRow);
 
@@ -505,7 +482,6 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
 
             updateInfo(detailsOverviewRow.getItem());
             addAdditionalRows(mRowsAdapter);
-            org.jellyfin.androidtv.ultiarr.RelatedRows.attach(FullDetailsFragment.this, api.getValue(), mBaseItem, mRowsAdapter);
 
         }
     }
@@ -614,10 +590,11 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
 
                 break;
             case SERIES:
-                // Ultiarr: season tabs with the episodes right under them, instead of a row of season posters
-                // that each open another page. The row opens at the next episode, so Next Up is not repeated.
-                mSeriesSeasons = new SeriesSeasons(this, api.getValue(), mBaseItem, adapter, mRowsFragment, navigationRepository.getValue());
-                mSeriesSeasons.attach();
+                ItemRowAdapter nextUpAdapter = new ItemRowAdapter(requireContext(), BrowsingUtils.createSeriesGetNextUpRequest(mBaseItem.getId()), false, new CardPresenter(true, 130), adapter);
+                addItemRow(adapter, nextUpAdapter, 0, getString(R.string.lbl_next_up));
+
+                ItemRowAdapter seasonsAdapter = new ItemRowAdapter(requireContext(), BrowsingUtils.createSeasonsRequest(mBaseItem.getId()), new CardPresenter(), adapter);
+                addItemRow(adapter, seasonsAdapter, 1, getString(R.string.lbl_seasons));
 
                 //Specials
                 if (mBaseItem.getSpecialFeatureCount() != null && mBaseItem.getSpecialFeatureCount() > 0) {
@@ -643,10 +620,10 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
                     addItemRow(adapter, additionalPartsAdapter, 0, getString(R.string.lbl_additional_parts));
                 }
 
-                // Ultiarr: every season and episode, instead of only the ones that follow in this season.
-                if (mBaseItem.getSeriesId() != null) {
-                    mSeriesSeasons = new SeriesSeasons(this, api.getValue(), mBaseItem, adapter, mRowsFragment, navigationRepository.getValue());
-                    mSeriesSeasons.attach();
+                if (mBaseItem.getSeasonId() != null && mBaseItem.getIndexNumber() != null) {
+                    // query index is zero-based but episode no is not
+                    ItemRowAdapter nextAdapter = new ItemRowAdapter(requireContext(), BrowsingUtils.createNextEpisodesRequest(mBaseItem.getSeasonId(), mBaseItem.getIndexNumber()), 0, false, true, new CardPresenter(true, 120), adapter);
+                    addItemRow(adapter, nextAdapter, 5, getString(R.string.lbl_next_episode));
                 }
 
                 //Guest stars
@@ -658,10 +635,6 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
                     if (!guests.isEmpty()) {
                         ItemRowAdapter castAdapter = new ItemRowAdapter(guests, requireContext(), new CardPresenter(true, 130), adapter);
                         addItemRow(adapter, castAdapter, 0, getString(R.string.lbl_guest_stars));
-                    } else {
-                        // ultiarr: an episode without guest stars still shows who is in it
-                        ItemRowAdapter castAdapter = new ItemRowAdapter(mBaseItem.getPeople(), requireContext(), new CardPresenter(true, 130), adapter);
-                        addItemRow(adapter, castAdapter, 0, getString(R.string.lbl_cast_crew));
                     }
                 }
 
@@ -998,6 +971,21 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
         }
 
         if (mBaseItem.getType() == BaseItemKind.EPISODE && mBaseItem.getSeriesId() != null) {
+            //add the prev button first so it will be there in proper position - we'll show it later if needed
+            mPrevButton = TextUnderButton.create(requireContext(), R.drawable.ic_previous_episode, buttonSize, 3, getString(R.string.lbl_previous_episode), new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (mPrevItemId != null) {
+                        navigationRepository.getValue().navigate(Destinations.INSTANCE.itemDetails(mPrevItemId));
+                    }
+                }
+            });
+
+            mDetailsOverviewRow.addAction(mPrevButton);
+
+            //now go get our prev episode id
+            FullDetailsFragmentHelperKt.populatePreviousButton(FullDetailsFragment.this);
+
             goToSeriesButton = TextUnderButton.create(requireContext(), R.drawable.ic_tv, buttonSize, 0, getString(R.string.lbl_goto_series), new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -1073,7 +1061,8 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
 
         moreButton.setVisibility(View.GONE);
         mDetailsOverviewRow.addAction(moreButton);
-        showMoreButtonIfNeeded();
+        if (mBaseItem.getType() != BaseItemKind.EPISODE)
+            showMoreButtonIfNeeded();  //Episodes check for previous and then call this above
     }
 
     private void handleResumeButtonAndFocus(BaseItemDto nextUpEpisode) {
@@ -1193,8 +1182,6 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
         public void onItemClicked(final Presenter.ViewHolder itemViewHolder, Object item,
                                   RowPresenter.ViewHolder rowViewHolder, Row row) {
 
-            if (mSeriesSeasons != null && mSeriesSeasons.onClicked(item)) return;
-            if (org.jellyfin.androidtv.ultiarr.RelatedRows.onClicked(item, mBaseItem, navigationRepository.getValue())) return;
             if (!(item instanceof BaseRowItem)) return;
             itemLauncher.getValue().launch((BaseRowItem) item, (ItemRowAdapter) ((ListRow) row).getAdapter(), requireContext());
         }
@@ -1204,7 +1191,6 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
         @Override
         public void onItemSelected(Presenter.ViewHolder itemViewHolder, Object item,
                                    RowPresenter.ViewHolder rowViewHolder, Row row) {
-            if (mSeriesSeasons != null) mSeriesSeasons.onSelected(item);
             if (!(item instanceof BaseRowItem)) {
                 mCurrentItem = null;
             } else {

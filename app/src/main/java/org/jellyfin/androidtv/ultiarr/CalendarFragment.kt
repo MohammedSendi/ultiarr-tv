@@ -56,7 +56,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.jellyfin.androidtv.ui.base.CircularProgressIndicator
 import org.jellyfin.androidtv.ui.base.JellyfinTheme
 import org.jellyfin.androidtv.ui.base.ProvideTextStyle
 import org.jellyfin.androidtv.ui.base.Text
@@ -178,7 +177,7 @@ private fun ComingUp(client: UltiarrClient, tabFocus: FocusRequester) {
 	val list = days
 	when {
 		error != null -> Centered { Text(error.orEmpty(), color = RATING_COLOR) }
-		list == null -> Centered { CircularProgressIndicator() }
+		list == null -> Centered { Spinner() }
 		list.isEmpty() -> Centered { Text("Nothing is planned in the next three months.", color = JellyfinTheme.colorScheme.listCaption) }
 		else -> LazyVerticalGrid(
 			columns = GridCells.Fixed(COLUMNS),
@@ -271,7 +270,7 @@ private fun Downloads(client: UltiarrClient) {
 	val w = work
 	when {
 		w == null && error != null -> Centered { Text(error.orEmpty(), color = RATING_COLOR) }
-		w == null -> Centered { CircularProgressIndicator() }
+		w == null -> Centered { Spinner() }
 		w.running.isEmpty() && w.searching.isEmpty() && w.done.isEmpty() ->
 			Centered { Text("Nothing is being downloaded.", color = JellyfinTheme.colorScheme.listCaption) }
 		else -> LazyColumn(

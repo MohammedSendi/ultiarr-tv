@@ -1,6 +1,7 @@
 package org.jellyfin.androidtv.ultiarr
 
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
@@ -47,6 +48,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -61,7 +63,6 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.jellyfin.androidtv.ui.base.CircularProgressIndicator
 import org.jellyfin.androidtv.ui.base.JellyfinTheme
 import org.jellyfin.androidtv.ui.base.ProvideTextStyle
 import org.jellyfin.androidtv.ui.base.Text
@@ -120,7 +121,7 @@ internal fun WithUltiarr(content: @Composable (UltiarrClient) -> Unit) {
 	val current = client
 	when {
 		current != null -> content(current)
-		searching -> Centered { CircularProgressIndicator() }
+		searching -> Centered { Spinner() }
 		else -> ServerSetup(
 			initial = UltiarrClient.savedUrl(context).orEmpty(),
 			error = setupError,
@@ -254,7 +255,7 @@ private fun DiscoverScreen(state: DiscoverState) {
 			Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
 				val error = state.error
 				when {
-					state.loading -> CircularProgressIndicator()
+					state.loading -> Spinner()
 					error != null -> Text(error, color = RATING_COLOR)
 					state.thinking -> Text("ultiarr is still choosing titles for you. This takes a few minutes the first time.", color = JellyfinTheme.colorScheme.listCaption)
 					state.items.isEmpty() -> Text("Nothing matches these filters.", color = JellyfinTheme.colorScheme.listCaption)
@@ -500,7 +501,18 @@ internal fun OptionDialog(
 	val start = remember { options.indexOfFirst { it.value in selected }.coerceAtLeast(0) }
 	val active = ButtonDefaults.colors(containerColor = ACCENT_COLOR, contentColor = Color.White)
 
-	DialogBase(visible = true, onDismissRequest = onClose) {
+	// Opened by holding OK, the key is still down: nothing is picked until it has been let go.
+	var armed by remember { mutableStateOf(false) }
+	DialogBase(
+		visible = true,
+		onDismissRequest = onClose,
+		modifier = Modifier.onPreviewKeyEvent { event ->
+			val key = event.nativeKeyEvent
+			val held = !armed && (key.repeatCount > 0 || key.action == KeyEvent.ACTION_UP)
+			if (!held || key.action == KeyEvent.ACTION_UP) armed = true
+			held && key.keyCode != KeyEvent.KEYCODE_BACK
+		},
+	) {
 		Panel(width = if (doneLabel != null) 470 else 340) {
 			Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
 				Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold)

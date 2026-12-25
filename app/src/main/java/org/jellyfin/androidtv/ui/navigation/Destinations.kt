@@ -8,7 +8,6 @@ import org.jellyfin.androidtv.ui.browsing.BrowseScheduleFragment
 import org.jellyfin.androidtv.ui.browsing.BrowseViewFragment
 import org.jellyfin.androidtv.ui.browsing.ByGenreFragment
 import org.jellyfin.androidtv.ui.browsing.ByLetterFragment
-import org.jellyfin.androidtv.ui.browsing.CollectionFragment
 import org.jellyfin.androidtv.ui.browsing.GenericFolderFragment
 import org.jellyfin.androidtv.ui.browsing.SuggestedMoviesFragment
 import org.jellyfin.androidtv.ui.home.HomeFragment
@@ -35,7 +34,7 @@ object Destinations {
 	val home = fragmentDestination<HomeFragment>()
 	val discover = fragmentDestination<org.jellyfin.androidtv.ultiarr.DiscoverFragment>()
 	val calendar = fragmentDestination<org.jellyfin.androidtv.ultiarr.CalendarFragment>()
-	fun search(query: String? = null) = fragmentDestination<SearchFragment> {
+	fun search(query: String? = null) = fragmentDestination<org.jellyfin.androidtv.ultiarr.FindFragment> {
 		putString(SearchFragment.EXTRA_QUERY, query)
 	}
 
@@ -53,7 +52,7 @@ object Destinations {
 	}
 
 	// TODO only pass item id instead of complete JSON to browsing destinations
-	fun collectionBrowser(item: BaseItemDto) = fragmentDestination<CollectionFragment> {
+	fun collectionBrowser(item: BaseItemDto) = fragmentDestination<org.jellyfin.androidtv.ultiarr.LibraryFragment> {
 		putString(Extras.Folder, Json.encodeToString(item))
 	}
 
@@ -82,8 +81,30 @@ object Destinations {
 			putString(Extras.Folder, Json.encodeToString(item))
 		}
 
+	// ultiarr: films, series and collections as a grid of posters
+	fun library(item: BaseItemDto) = fragmentDestination<org.jellyfin.androidtv.ultiarr.LibraryFragment> {
+		putString(Extras.Folder, Json.encodeToString(item))
+	}
+
 	// Item details
-	fun itemDetails(item: UUID) = fragmentDestination<FullDetailsFragment> {
+	fun itemDetails(item: UUID) = fragmentDestination<org.jellyfin.androidtv.ultiarr.DetailFragment> {
+		putString("ItemId", item.toString())
+	}
+
+	/** Someone from a cast list. Their name and photo go along, so the page can open with them. */
+	fun person(person: org.jellyfin.sdk.model.api.BaseItemPerson) = fragmentDestination<org.jellyfin.androidtv.ultiarr.DetailFragment> {
+		putString("ItemId", person.id.toString())
+		putString("Known", Json.encodeToString(BaseItemDto(
+			id = person.id,
+			type = org.jellyfin.sdk.model.api.BaseItemKind.PERSON,
+			mediaType = org.jellyfin.sdk.model.api.MediaType.UNKNOWN,
+			name = person.name,
+			imageTags = person.primaryImageTag?.let { mapOf(org.jellyfin.sdk.model.api.ImageType.PRIMARY to it) },
+		)))
+	}
+
+	/** The page Jellyfin has for what ultiarr has no page of its own for: music, recordings and live TV. */
+	fun classicDetails(item: UUID) = fragmentDestination<FullDetailsFragment> {
 		putString("ItemId", item.toString())
 	}
 

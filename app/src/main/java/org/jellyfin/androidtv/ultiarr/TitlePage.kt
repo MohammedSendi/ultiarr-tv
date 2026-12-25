@@ -63,12 +63,16 @@ class TitleFragment : Fragment() {
 		val args = requireArguments()
 		val item = remember {
 			DiscoverItem(
-				id = args.getString(IMDB).orEmpty(),
+				id = args.getString(ID) ?: args.getString(IMDB).orEmpty(),
 				imdb = args.getString(IMDB).orEmpty(),
 				kind = args.getString(KIND) ?: "movie",
 				title = args.getString(TITLE).orEmpty(),
 				year = args.getInt(YEAR).takeIf { it > 0 },
 				poster = args.getString(POSTER),
+				original = args.getString(ORIGINAL),
+				format = args.getString(FORMAT),
+				because = args.getString(BECAUSE),
+				why = args.getString(WHY),
 			)
 		}
 		val season = remember {
@@ -85,6 +89,11 @@ class TitleFragment : Fragment() {
 
 	companion object {
 		private const val IMDB = "imdb"
+		private const val ID = "id"
+		private const val ORIGINAL = "original"
+		private const val FORMAT = "format"
+		private const val BECAUSE = "because"
+		private const val WHY = "why"
 		private const val KIND = "kind"
 		private const val TITLE = "title"
 		private const val YEAR = "year"
@@ -105,6 +114,19 @@ class TitleFragment : Fragment() {
 			putString(POSTER, item.poster)
 			putBoolean(UPCOMING, item.upcoming)
 			putString(DATE, item.released)
+		}
+
+		fun of(item: DiscoverItem): Destination.Fragment = fragmentDestination<TitleFragment> {
+			putString(ID, item.id)
+			putString(IMDB, item.imdb)
+			putString(KIND, item.kind)
+			putString(TITLE, item.title)
+			putString(ORIGINAL, item.original)
+			putString(FORMAT, item.format)
+			putInt(YEAR, item.year ?: 0)
+			putString(POSTER, item.poster)
+			putString(BECAUSE, item.because)
+			putString(WHY, item.why)
 		}
 
 		fun of(entry: CalendarEntry): Destination.Fragment = fragmentDestination<TitleFragment> {
@@ -205,14 +227,14 @@ internal fun TitlePage(
 	val caption = JellyfinTheme.colorScheme.listCaption
 
 	ProvideTextStyle(JellyfinTheme.typography.default.copy(color = Color.White)) {
-		Box(Modifier.fillMaxSize().background(Color(0xFF101014))) {
+		Box(Modifier.fillMaxSize().background(PAGE_COLOR)) {
 			d?.backdrop?.let { url ->
 				AsyncImage(
 					model = url,
 					contentDescription = null,
 					imageLoader = koinInject<ImageLoader>(),
 					contentScale = ContentScale.Crop,
-					alpha = 0.32f,
+					alpha = 0.22f,
 					modifier = Modifier.fillMaxSize(),
 				)
 			}

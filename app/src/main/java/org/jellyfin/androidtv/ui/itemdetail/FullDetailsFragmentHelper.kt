@@ -15,7 +15,6 @@ import org.jellyfin.androidtv.data.repository.ItemRepository
 import org.jellyfin.androidtv.ui.navigation.Destinations
 import org.jellyfin.androidtv.ui.navigation.NavigationRepository
 import org.jellyfin.androidtv.util.TimeUtils
-import org.jellyfin.androidtv.ultiarr.TrailerActivity
 import org.jellyfin.androidtv.util.apiclient.getSeriesOverview
 import org.jellyfin.androidtv.util.popupMenu
 import org.jellyfin.androidtv.util.sdk.TrailerUtils.getExternalTrailerIntent
@@ -160,8 +159,6 @@ fun FullDetailsFragment.playTrailers() {
 
 	// External trailer
 	if (localTrailerCount < 1) try {
-		// Ultiarr: YouTube trailers play inside the app
-		TrailerActivity.videoOf(mBaseItem)?.let { return TrailerActivity.play(requireContext(), it, mBaseItem.name) }
 		val intent = getExternalTrailerIntent(requireContext(), mBaseItem)
 		if (intent != null) startActivity(intent)
 	} catch (exception: ActivityNotFoundException) {
@@ -204,6 +201,29 @@ fun FullDetailsFragment.getItem(id: UUID, callback: (item: BaseItemDto?) -> Unit
 		}
 
 		callback(response)
+	}
+}
+
+fun FullDetailsFragment.populatePreviousButton() {
+	if (mBaseItem.type != BaseItemKind.EPISODE) return
+
+	val api by inject<ApiClient>()
+
+	lifecycleScope.launch {
+		val siblings = withContext(Dispatchers.IO) {
+			api.tvShowsApi.getEpisodes(
+				seriesId = requireNotNull(mBaseItem.seriesId),
+				adjacentTo = mBaseItem.id,
+			).content
+		}
+
+		val currentIndex = siblings.items.indexOfFirst { it.id == mBaseItem.id }
+		val previousItem = siblings.items.getOrNull(currentIndex - 1)?.id
+
+		mPrevItemId = previousItem
+		mPrevButton.isVisible = previousItem != null
+
+		showMoreButtonIfNeeded()
 	}
 }
 
