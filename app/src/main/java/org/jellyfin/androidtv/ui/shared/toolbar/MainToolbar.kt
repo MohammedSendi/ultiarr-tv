@@ -50,6 +50,7 @@ enum class MainToolbarActiveButton {
 	Home,
 	Search,
 	Discover,
+	Calendar,
 
 	None,
 }
@@ -160,6 +161,15 @@ private fun MainToolbar(
 						},
 						colors = if (activeButton == MainToolbarActiveButton.Discover) activeButtonColors else ButtonDefaults.colors(),
 						content = { Text("Discover") }
+					)
+					Button(
+						onClick = {
+							if (activeButton != MainToolbarActiveButton.Calendar) {
+								navigationRepository.navigate(Destinations.calendar)
+							}
+						},
+						colors = if (activeButton == MainToolbarActiveButton.Calendar) activeButtonColors else ButtonDefaults.colors(),
+						content = { Text("Calendar") }
 					)
 				}
 			}

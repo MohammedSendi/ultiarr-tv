@@ -76,17 +76,12 @@ import org.koin.compose.koinInject
 import java.util.Locale
 
 private const val COLUMNS = 7
-/** Apps that play a YouTube link on a TV, in order; null is whichever app claims YouTube's own kind of link. */
-private val YOUTUBE_APPS = listOf(
-	"com.google.android.youtube.tv", "com.amazon.firetv.youtube", "org.smarttube.stable",
-	"com.teamsmart.videomanager.tv", "com.google.android.youtube", null,
-)
-private val EDGE = 48.dp
-private val RATING_COLOR = Color(0xFFF5C518)
-private val MAL_COLOR = Color(0xFF4F74C8)
+internal val EDGE = 48.dp
+internal val RATING_COLOR = Color(0xFFF5C518)
+internal val MAL_COLOR = Color(0xFF4F74C8)
 /** Marks what is switched on (the open tab, a filter in use), so it reads apart from where the remote's focus is. */
-private val ACCENT_COLOR = Color(0xFF6A5AE0)
-private val OWNED_COLOR = Color(0xFF2E9E5B)
+internal val ACCENT_COLOR = Color(0xFF6A5AE0)
+internal val OWNED_COLOR = Color(0xFF2E9E5B)
 
 /** Browse and request films, series and anime through the ultiarr server, with a TV remote. */
 class DiscoverFragment : Fragment() {
@@ -98,7 +93,10 @@ class DiscoverFragment : Fragment() {
 		ProvideTextStyle(JellyfinTheme.typography.default.copy(color = JellyfinTheme.colorScheme.onBackground)) {
 			Column(Modifier.fillMaxSize()) {
 				MainToolbar(MainToolbarActiveButton.Discover)
-				DiscoverRoot()
+				WithUltiarr { client ->
+					val scope = rememberCoroutineScope()
+					DiscoverScreen(remember(client) { DiscoverState(scope, client) })
+				}
 			}
 		}
 	}
@@ -106,7 +104,7 @@ class DiscoverFragment : Fragment() {
 
 /** Finds the ultiarr server, asking for its address only when it is not next to Jellyfin. */
 @Composable
-private fun DiscoverRoot() {
+internal fun WithUltiarr(content: @Composable (UltiarrClient) -> Unit) {
 	val context = LocalContext.current
 	val api = koinInject<ApiClient>()
 	val scope = rememberCoroutineScope()
@@ -121,7 +119,7 @@ private fun DiscoverRoot() {
 
 	val current = client
 	when {
-		current != null -> DiscoverScreen(remember(current) { DiscoverState(scope, current) })
+		current != null -> content(current)
 		searching -> Centered { CircularProgressIndicator() }
 		else -> ServerSetup(
 			initial = UltiarrClient.savedUrl(context).orEmpty(),
@@ -148,7 +146,7 @@ private fun DiscoverRoot() {
 }
 
 @Composable
-private fun Centered(content: @Composable () -> Unit) {
+internal fun Centered(content: @Composable () -> Unit) {
 	Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
 }
 
@@ -165,7 +163,7 @@ private fun ServerSetup(initial: String, error: String?, onConnect: (String) -> 
 	) {
 		Text("Connect to ultiarr", fontSize = 24.sp, fontWeight = FontWeight.Bold)
 		Text(
-			"Discover gets its lists from your ultiarr server. It was not found next to Jellyfin, so type its address.",
+			"This page gets its lists from your ultiarr server. It was not found next to Jellyfin, so type its address.",
 			color = JellyfinTheme.colorScheme.listCaption,
 		)
 		SearchTextInput(
@@ -307,11 +305,14 @@ private fun DiscoverScreen(state: DiscoverState) {
 	}
 
 	opened?.let { item ->
-		DetailDialog(
-			item = state.items.firstOrNull { it.id == item.id && it.kind == item.kind } ?: item,
-			state = state,
-			onClose = { opened = null },
-		)
+		DialogBase(visible = true, onDismissRequest = { opened = null }, scrimColor = Color.Black) {
+			TitlePage(
+				item = state.items.firstOrNull { it.id == item.id && it.kind == item.kind } ?: item,
+				client = state.client,
+				onClose = { opened = null },
+				onAdded = { state.markAdded(item, it) },
+			)
+		}
 	}
 }
 
@@ -438,7 +439,7 @@ private fun PosterCard(item: DiscoverItem, forYou: Boolean, onClick: () -> Unit)
 
 /** A poster picture. A failed download is tried again a few times, so a short network hiccup does not leave a blank card. */
 @Composable
-private fun Poster(url: String) {
+internal fun Poster(url: String) {
 	var attempt by remember(url) { mutableStateOf(0) }
 	var failed by remember(url) { mutableStateOf(false) }
 
@@ -463,7 +464,7 @@ private fun Poster(url: String) {
 }
 
 @Composable
-private fun Chip(text: String, background: Color, color: Color, modifier: Modifier = Modifier) {
+internal fun Chip(text: String, background: Color, color: Color, modifier: Modifier = Modifier) {
 	Text(
 		text = text,
 		color = color,
@@ -487,7 +488,7 @@ private fun Panel(width: Int, content: @Composable () -> Unit) {
 
 /** A list to pick from. Up and down move, OK picks, Back closes. */
 @Composable
-private fun OptionDialog(
+internal fun OptionDialog(
 	title: String,
 	options: List<Option>,
 	selected: Set<String>,
@@ -556,204 +557,17 @@ private fun SearchPage(tab: DiscoverTab, initial: String, onSearch: (String) -> 
 	}
 }
 
-/** One title on a page of its own: what it is about, who made it, its trailer, and the button that adds it. */
-@Composable
-private fun DetailDialog(item: DiscoverItem, state: DiscoverState, onClose: () -> Unit) {
-	val scope = rememberCoroutineScope()
-	val context = LocalContext.current
-	val primary = remember { FocusRequester() }
-	var busy by remember { mutableStateOf(false) }
-	var message by remember { mutableStateOf<String?>(null) }
-	var failed by remember { mutableStateOf(false) }
-	var detail by remember { mutableStateOf<DiscoverDetail?>(null) }
-	var lookedUp by remember { mutableStateOf<Picked?>(null) }
-	val owned = item.inLibrary != null
-
-	LaunchedEffect(item.kind, item.id) {
-		launch { detail = runCatching { state.client.detail(item) }.getOrNull() }
-		// The server also knows if the title is already there, under any of its names.
-		val picked = runCatching { state.client.pick(item) }.getOrNull() ?: return@LaunchedEffect
-		lookedUp = picked
-		if (picked.inLibrary != null) state.markAdded(item, picked.inLibrary)
-	}
-
-	val add = {
-		busy = true
-		failed = false
-		message = "Looking it up…"
-		scope.launch {
-			try {
-				val picked = lookedUp ?: state.client.pick(item)
-				if (picked.inLibrary != null) {
-					state.markAdded(item, picked.inLibrary)
-					message = "${picked.title} is already in your library."
-				} else {
-					message = "Adding ${picked.title}…"
-					val result = state.client.request(picked)
-					failed = !result.ok
-					message = result.message.ifBlank { if (result.ok) "Added." else "The request was not accepted." }
-					if (result.ok) state.markAdded(item, result.mediaId ?: 0)
-				}
-			} catch (e: UltiarrException) {
-				failed = true
-				message = e.message
-			} finally {
-				busy = false
-			}
-		}
-		Unit
-	}
-
-	val playTrailer = { id: String ->
-		// Asked for by name: left to Android, the link can go to a placeholder browser that does nothing.
-		// A TV without any of these gets told so instead.
-		val opened = YOUTUBE_APPS.any { app ->
-			val link = if (app == null) "vnd.youtube:$id" else "https://www.youtube.com/watch?v=$id"
-			runCatching {
-				context.startActivity(
-					android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(link))
-						.setPackage(app)
-						.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-				)
-			}.isSuccess
-		}
-		if (!opened) {
-			failed = true
-			message = "The trailer needs the YouTube app, which is not on this TV."
-		}
-		Unit
-	}
-
-	val d = detail
-	val overview = d?.overview ?: lookedUp?.overview ?: item.overview
-	val caption = JellyfinTheme.colorScheme.listCaption
-
-	DialogBase(visible = true, onDismissRequest = onClose, scrimColor = Color.Black) {
-		ProvideTextStyle(JellyfinTheme.typography.default.copy(color = Color.White)) {
-			Box(Modifier.fillMaxSize().background(Color(0xFF101014))) {
-				d?.backdrop?.let { url ->
-					AsyncImage(
-						model = url,
-						contentDescription = null,
-						imageLoader = koinInject<ImageLoader>(),
-						contentScale = ContentScale.Crop,
-						alpha = 0.32f,
-						modifier = Modifier.fillMaxSize(),
-					)
-				}
-				Row(
-					horizontalArrangement = Arrangement.spacedBy(32.dp),
-					modifier = Modifier.fillMaxSize().padding(horizontal = 56.dp, vertical = 40.dp),
-				) {
-					Box(
-						Modifier
-							.width(250.dp)
-							.aspectRatio(2f / 3f)
-							.clip(RoundedCornerShape(10.dp))
-							.background(JellyfinTheme.colorScheme.surface)
-					) {
-						(item.poster ?: d?.poster)?.let { Poster(it) }
-					}
-					Column(verticalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.weight(1f)) {
-						Text(item.title, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-						val original = d?.original ?: item.original
-						if (!original.isNullOrBlank() && original != item.title) {
-							Text(original, color = caption, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-						}
-						Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-							val rating = item.rating ?: d?.rating
-							if (rating != null) Chip(
-								text = "${if (item.kind == "anime") "MAL" else "IMDb"} ${ratingText(rating)}",
-								background = if (item.kind == "anime") MAL_COLOR else RATING_COLOR,
-								color = if (item.kind == "anime") Color.White else Color.Black,
-							)
-							Text(factsLine(item, d), fontSize = 14.sp)
-						}
-						val genres = d?.genres?.takeIf { it.isNotEmpty() } ?: item.genres
-						if (genres.isNotEmpty()) Text(genres.take(6).joinToString("  ·  "), fontSize = 14.sp, fontWeight = FontWeight.Bold)
-						if (!item.because.isNullOrBlank()) {
-							Text("Because you watched or have ${item.because}. ${item.why.orEmpty()}", fontSize = 13.sp, color = RATING_COLOR)
-						}
-						Text(
-							text = overview?.takeIf { it.isNotBlank() } ?: if (d == null) "Loading the details…" else "No description is available.",
-							fontSize = 14.sp,
-							lineHeight = 20.sp,
-							maxLines = 6,
-							overflow = TextOverflow.Ellipsis,
-						)
-						if (d != null) {
-							PeopleLine("Cast", d.cast.take(6))
-							PeopleLine("Directed by", d.directors)
-							PeopleLine("Written by", d.writers)
-							PeopleLine("Studio", d.studios)
-							d.awards?.let { PeopleLine("Awards", listOf(it)) }
-						}
-						Spacer(Modifier.weight(1f))
-						message?.let { Text(it, fontSize = 14.sp, color = if (failed) RATING_COLOR else Color.White) }
-						Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.focusGroup()) {
-							if (!owned) Button(onClick = add, enabled = !busy, modifier = Modifier.focusRequester(primary)) {
-								Text(if (failed && message != null && !busy) "Try again" else "Add to library")
-							}
-							d?.trailer?.let { id ->
-								Button(onClick = { playTrailer(id) }, modifier = if (owned) Modifier.focusRequester(primary) else Modifier) { Text("▶  Watch trailer") }
-							}
-							Button(onClick = onClose, modifier = if (owned && d?.trailer == null) Modifier.focusRequester(primary) else Modifier) {
-								Text("Back")
-							}
-							if (busy) CircularProgressIndicator(Modifier.width(22.dp).height(22.dp))
-							if (owned) Chip(text = "In your library", background = OWNED_COLOR, color = Color.White)
-						}
-						if (!owned && message == null) Text(
-							if (item.kind == "movie") "ultiarr finds a good copy and downloads it." else "ultiarr downloads every season and keeps up with new episodes.",
-							fontSize = 11.sp,
-							color = caption,
-						)
-					}
-				}
-			}
-		}
-		LaunchedEffect(owned, d?.trailer) {
-			primary.focusSoon()
-		}
-	}
-}
-
-@Composable
-private fun PeopleLine(label: String, names: List<String>) {
-	if (names.isEmpty()) return
-	Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-		Text(label, fontSize = 13.sp, color = JellyfinTheme.colorScheme.listCaption)
-		Text(names.joinToString(", "), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-	}
-}
-
-private fun factsLine(item: DiscoverItem, d: DiscoverDetail?): String {
-	val year = d?.year ?: item.year
-	val end = d?.endYear
-	val runtime = d?.runtime ?: item.runtime
-	val episodes = d?.episodes ?: item.episodes
-	return listOfNotNull(
-		year?.let { if (item.kind != "movie" && end != null && end != it) "$it–$end" else "$it" },
-		runtime?.let { if (item.kind == "movie") "$it min" else "$it min an episode" },
-		d?.seasons?.let { "$it season${if (it == 1) "" else "s"}" },
-		episodes?.let { "$it episodes" },
-		item.format,
-		d?.status,
-		item.votes?.let { "${compact(it)} ${if (item.kind == "anime") "members" else "votes"}" },
-	).joinToString("  ·  ")
-}
-
 /** Focus can only be given once the target is on screen, which may be a frame or two after it is asked for. */
-private suspend fun FocusRequester.focusSoon() {
+internal suspend fun FocusRequester.focusSoon() {
 	repeat(30) {
 		awaitFrame()
 		if (runCatching { requestFocus() }.isSuccess) return
 	}
 }
 
-private fun ratingText(rating: Double): String = String.format(Locale.US, if (rating >= 10) "%.0f" else "%.1f", rating)
+internal fun ratingText(rating: Double): String = String.format(Locale.US, if (rating >= 10) "%.0f" else "%.1f", rating)
 
-private fun compact(number: Double): String = when {
+internal fun compact(number: Double): String = when {
 	number >= 1_000_000 -> String.format(Locale.US, "%.1fM", number / 1_000_000)
 	number >= 1_000 -> String.format(Locale.US, "%.0fK", number / 1_000)
 	else -> String.format(Locale.US, "%.0f", number)

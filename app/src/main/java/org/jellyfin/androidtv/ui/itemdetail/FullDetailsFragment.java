@@ -108,14 +108,23 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
     private SeriesSeasons mSeriesSeasons;
 
     @Override
-    public void selectInRow(Row row, int position) {
+    public void selectInRow(Row row, int position, boolean enter) {
+        selectInRow(row, position, enter, 12);
+    }
+
+    // The row is drawn a moment after it is added, so this tries until it is on screen.
+    private void selectInRow(Row row, int position, boolean enter, int tries) {
         new Handler().postDelayed(() -> {
-            if (mRowsAdapter == null || mRowsFragment == null) return;
+            if (mRowsAdapter == null || mRowsFragment == null || !isAdded() || getView() == null) return;
             int index = mRowsAdapter.indexOf(row);
             if (index < 0) return;
+            if (enter && mRowsFragment.getSelectedPosition() != index) mRowsFragment.setSelectedPosition(index, false);
             RowPresenter.ViewHolder holder = mRowsFragment.getRowViewHolder(index);
-            if (holder instanceof androidx.leanback.widget.ListRowPresenter.ViewHolder) ((androidx.leanback.widget.ListRowPresenter.ViewHolder) holder).getGridView().setSelectedPosition(position);
-        }, 600);
+            if (holder instanceof androidx.leanback.widget.ListRowPresenter.ViewHolder && holder.getRow() == row) {
+                ((androidx.leanback.widget.ListRowPresenter.ViewHolder) holder).getGridView().setSelectedPosition(position);
+                if (enter) ((androidx.leanback.widget.ListRowPresenter.ViewHolder) holder).getGridView().requestFocus();
+            } else if (tries > 0) selectInRow(row, position, enter, tries - 1);
+        }, 250);
     }
 
 
@@ -496,7 +505,7 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
 
             updateInfo(detailsOverviewRow.getItem());
             addAdditionalRows(mRowsAdapter);
-            SeriesSeasons.attachRelated(FullDetailsFragment.this, api.getValue(), mBaseItem, mRowsAdapter);
+            org.jellyfin.androidtv.ultiarr.RelatedRows.attach(FullDetailsFragment.this, api.getValue(), mBaseItem, mRowsAdapter);
 
         }
     }
@@ -1185,6 +1194,7 @@ public class FullDetailsFragment extends Fragment implements RecordingIndicatorV
                                   RowPresenter.ViewHolder rowViewHolder, Row row) {
 
             if (mSeriesSeasons != null && mSeriesSeasons.onClicked(item)) return;
+            if (org.jellyfin.androidtv.ultiarr.RelatedRows.onClicked(item, mBaseItem, navigationRepository.getValue())) return;
             if (!(item instanceof BaseRowItem)) return;
             itemLauncher.getValue().launch((BaseRowItem) item, (ItemRowAdapter) ((ListRow) row).getAdapter(), requireContext());
         }

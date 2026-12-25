@@ -63,7 +63,15 @@ data class Picked(
 	val year: Int? = null,
 	val overview: String? = null,
 	val inLibrary: Int? = null,
+	val libraryState: String? = null,
 )
+
+/** A quality choice from the ultiarr settings. */
+@Serializable
+data class Preset(val id: String = "", val name: String = "", val summary: String = "")
+
+@Serializable
+data class Presets(val default: String = "", val items: List<Preset> = emptyList())
 
 @Serializable
 data class RequestResult(
@@ -108,14 +116,92 @@ data class DiscoverDetail(
 	val released: String? = null,
 	val trailer: String? = null,
 	val inLibrary: Int? = null,
+	/** available, partial, downloading, listed, idle; null when ultiarr does not know the title. */
+	val libraryState: String? = null,
+)
+
+/** A part of a set. It has an [id] when it is on Jellyfin; otherwise it can be added. */
+@Serializable
+data class RelatedTitle(
+	val id: String? = null,
+	val imdb: String? = null,
+	val title: String = "",
+	val year: Int? = null,
+	val kind: String = "movie",
+	val poster: String? = null,
+	val released: String? = null,
+	val upcoming: Boolean = false,
+	val state: String = "none",
 )
 
 @Serializable
-data class RelatedTitle(val id: String = "", val title: String = "")
+data class RelatedGroup(val name: String = "", val items: List<RelatedTitle> = emptyList())
 
-/** Titles on Jellyfin that belong together, in watch order. */
+/** Every set a title belongs to, in watch order, the most specific one first. */
 @Serializable
-data class Related(val name: String? = null, val items: List<RelatedTitle> = emptyList())
+data class Related(val groups: List<RelatedGroup> = emptyList())
+
+@Serializable
+data class MissingSeason(
+	val season: Int = 0,
+	val episodes: Int = 0,
+	val date: String? = null,
+	/** out, airing, upcoming or announced. */
+	val state: String = "out",
+	val listed: Boolean = false,
+	val downloading: Boolean = false,
+)
+
+/** Seasons of a series that are not on Jellyfin. */
+@Serializable
+data class MissingSeasons(
+	val ref: String? = null,
+	val imdb: String? = null,
+	val title: String? = null,
+	val poster: String? = null,
+	val seasons: List<MissingSeason> = emptyList(),
+)
+
+@Serializable
+data class CalendarEntry(
+	val date: String = "",
+	val mediaId: Int = 0,
+	val title: String = "",
+	val kind: String = "show",
+	val poster: String? = null,
+	val imdb: String? = null,
+	val season: Int = 0,
+	val episode: Int = 0,
+	val episodeTitle: String? = null,
+	val tracked: Boolean = false,
+	val state: String = "unaired",
+)
+
+@Serializable
+private data class CalendarReply(val items: List<CalendarEntry> = emptyList())
+
+@Serializable
+data class DownloadEntry(
+	val id: Int = 0,
+	val mediaTitle: String = "",
+	val name: String = "",
+	val covers: String = "",
+	val state: String = "",
+	val progress: Double = 0.0,
+	val size: Double = 0.0,
+	val speed: Double = 0.0,
+	val eta: Double? = null,
+	val message: String? = null,
+)
+
+@Serializable
+private data class DownloadsReply(val downloads: List<DownloadEntry> = emptyList())
+
+@Serializable
+data class JobEntry(val id: Int = 0, val title: String = "", val scope: String = "", val state: String = "", val message: String = "")
+
+@Serializable
+private data class JobsReply(val jobs: List<JobEntry> = emptyList())
 
 @Serializable
 private data class RequestReply(val results: List<RequestResult> = emptyList())
@@ -163,17 +249,20 @@ class UltiarrClient(val baseUrl: String) {
 	}
 
 	/** Adds a title. The server finds a copy and downloads it without asking again, as nobody can pick one on a TV. */
-	suspend fun request(picked: Picked): RequestResult {
+	suspend fun request(ref: String, series: Boolean, season: Int? = null, preset: String? = null): RequestResult {
 		val body = buildJsonObject {
 			put("items", buildJsonArray {
 				add(buildJsonObject {
-					put("ref", picked.ref)
-					put("track", JsonPrimitive(picked.kind != "movie"))
+					put("ref", ref)
+					// A film that is not out yet is waited for without being told to.
+					if (series) put("track", JsonPrimitive(true))
+					if (season != null) put("seasons", buildJsonArray { add(JsonPrimitive(season)) })
+					if (preset != null) put("preset", preset)
 					put("auto", JsonPrimitive(true))
 				})
 			})
 		}
-		val reply = json.decodeFromString<RequestReply>(call("POST", "/api/request", body = body.toString(), timeoutMs = 60000))
+		val reply = json.decodeFromString<RequestReply>(call("POST", "/api/request", body = body.toString(), timeoutMs = 100000))
 		return reply.results.firstOrNull() ?: throw UltiarrException("The server did not answer the request.")
 	}
 
@@ -184,6 +273,19 @@ class UltiarrClient(val baseUrl: String) {
 
 	suspend fun related(jellyfinId: String): Related =
 		json.decodeFromString(call("GET", "/api/jellyfin/related/${jellyfinId.replace("-", "")}", timeoutMs = 15000))
+
+	suspend fun missingSeasons(jellyfinId: String): MissingSeasons =
+		json.decodeFromString(call("GET", "/api/jellyfin/seasons/${jellyfinId.replace("-", "")}", timeoutMs = 45000))
+
+	suspend fun presets(): Presets = json.decodeFromString(call("GET", "/api/presets", timeoutMs = 8000))
+
+	suspend fun calendar(days: Int): List<CalendarEntry> =
+		json.decodeFromString<CalendarReply>(call("GET", "/api/calendar?days=$days")).items
+
+	suspend fun downloads(): List<DownloadEntry> =
+		json.decodeFromString<DownloadsReply>(call("GET", "/api/downloads")).downloads
+
+	suspend fun jobs(): List<JobEntry> = json.decodeFromString<JobsReply>(call("GET", "/api/jobs")).jobs
 
 	suspend fun tvVersion(): TvVersion = json.decodeFromString(call("GET", "/api/tv/version", timeoutMs = 8000))
 

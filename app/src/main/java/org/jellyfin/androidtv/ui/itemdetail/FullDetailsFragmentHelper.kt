@@ -15,6 +15,7 @@ import org.jellyfin.androidtv.data.repository.ItemRepository
 import org.jellyfin.androidtv.ui.navigation.Destinations
 import org.jellyfin.androidtv.ui.navigation.NavigationRepository
 import org.jellyfin.androidtv.util.TimeUtils
+import org.jellyfin.androidtv.ultiarr.TrailerActivity
 import org.jellyfin.androidtv.util.apiclient.getSeriesOverview
 import org.jellyfin.androidtv.util.popupMenu
 import org.jellyfin.androidtv.util.sdk.TrailerUtils.getExternalTrailerIntent
@@ -159,6 +160,8 @@ fun FullDetailsFragment.playTrailers() {
 
 	// External trailer
 	if (localTrailerCount < 1) try {
+		// Ultiarr: YouTube trailers play inside the app
+		TrailerActivity.videoOf(mBaseItem)?.let { return TrailerActivity.play(requireContext(), it, mBaseItem.name) }
 		val intent = getExternalTrailerIntent(requireContext(), mBaseItem)
 		if (intent != null) startActivity(intent)
 	} catch (exception: ActivityNotFoundException) {

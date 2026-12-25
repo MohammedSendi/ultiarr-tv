@@ -132,5 +132,11 @@
             android:windowSoftInputMode="adjustNothing" />
 
         <activity android:name=".ui.playback.ExternalPlayerActivity" />
+
+        <!-- ultiarr fork: trailers inside the app -->
+        <activity
+            android:name=".ultiarr.TrailerActivity"
+            android:configChanges="density|screenSize|smallestScreenSize|screenLayout|orientation|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="false" />
     </application>
 </manifest>

@@ -34,6 +34,7 @@ object Destinations {
 	// General
 	val home = fragmentDestination<HomeFragment>()
 	val discover = fragmentDestination<org.jellyfin.androidtv.ultiarr.DiscoverFragment>()
+	val calendar = fragmentDestination<org.jellyfin.androidtv.ultiarr.CalendarFragment>()
 	fun search(query: String? = null) = fragmentDestination<SearchFragment> {
 		putString(SearchFragment.EXTRA_QUERY, query)
 	}

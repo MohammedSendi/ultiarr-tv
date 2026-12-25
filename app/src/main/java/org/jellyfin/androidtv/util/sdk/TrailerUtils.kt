@@ -42,6 +42,9 @@ object TrailerUtils {
 		// Local trailer
 		if (item.localTrailerCount != null && item.localTrailerCount!! > 0) return true
 
+		// Ultiarr: YouTube trailers play inside the app
+		if (org.jellyfin.androidtv.ultiarr.TrailerActivity.videoOf(item) != null) return true
+
 		// External trailer
 		if (getExternalTrailerIntent(context, item) != null) return true
 
